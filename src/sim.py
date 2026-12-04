@@ -11,7 +11,7 @@ run_udp(..., policy)   UDP token protocol (our packet format). The policy decide
     EloquentPolicy(10)   newest token + as many unacked tokens as fit, earliest
                          first, at most 10 tokens per packet (Li et al. 2024)
     FixedPolicy(k)       newest token + unacked tokens among the last k only
-    (Phase 3 will add the adaptive policy here.)
+    AdaptivePolicy    loss/burst-adaptive copies (our proposal)
 run_tcp(...)           TCP-with-SACK model, one SSE event per token.
 
 Receiver (both): records the first arrival time of every token; the time a
@@ -113,6 +113,13 @@ class Policy:
         `newest`). `unacked` is sorted and includes `newest`."""
         raise NotImplementedError
 
+    # feedback hooks (no-ops for stateless policies)
+    def on_sent(self, t: float, idxs: List[int]) -> None:
+        pass
+
+    def on_ack(self, t: float, tx_time: float, rtt_sample: float) -> None:
+        pass
+
 
 class EloquentPolicy(Policy):
     """Newest token + as many unacked tokens as fit, earliest first (cap = max_tokens)."""
@@ -134,6 +141,96 @@ class FixedPolicy(Policy):
 
     def select(self, unacked, newest, ctx):
         return [i for i in unacked if i != newest and i >= newest - self.k] + [newest]
+
+
+class AdaptivePolicy(Policy):
+    """Loss-adaptive redundancy (our proposal, stage 1: no playout buffer yet).
+
+    Idea: Eloquent puts EVERY unacked token into EVERY packet, so on a clean or
+    high-RTT link it re-sends tokens that are simply still in flight. Here a
+    token is repeated only while
+        (a) it has been sent fewer than c times, where c is the number of copies
+            needed to push the chance that all copies are lost below `eps`, or
+        (b) its ACK is overdue (older than ~1.25 x smoothed RTT + margin): it is
+            probably lost, so it rides along again, as in Eloquent.
+    c comes from a running estimate of loss rate p and mean burst length L:
+        P(all c copies lost) ~ p * (1 - 1/L)^(c-1)   (copies in back-to-back
+        packets fail together inside a burst).
+    p and L are estimated from which recent packets were never acknowledged
+    within ~2 RTT (round-trip loss; forward loss = 1 - sqrt(1 - p_rt)).
+    """
+
+    def __init__(self, max_tokens: int = 10, eps: float = 0.005, window: int = 64,
+                 c_max: int = 10, prior_p: float = 0.02, prior_burst: float = 2.0,
+                 min_samples: int = 20):
+        self.max_tokens, self.eps, self.window, self.c_max = max_tokens, eps, window, c_max
+        self.prior_p, self.prior_burst, self.min_samples = prior_p, prior_burst, min_samples
+        self.name = "adaptive"
+        self.copies: Dict[int, int] = {}
+        self.pkts: List[List] = []       # [tx_time, acked] for recent packets, oldest first
+        self.srtt: Optional[float] = None
+        self.last_c = 1
+
+    # ---- feedback
+    def on_sent(self, t, idxs):
+        for i in idxs:
+            self.copies[i] = self.copies.get(i, 0) + 1
+        self.pkts.append([t, False])
+        if len(self.pkts) > self.window:
+            self.pkts.pop(0)
+
+    def on_ack(self, t, tx_time, rtt_sample):
+        self.srtt = rtt_sample if self.srtt is None else 0.875 * self.srtt + 0.125 * rtt_sample
+        for rec in self.pkts:
+            if rec[0] == tx_time:
+                rec[1] = True
+                break
+
+    # ---- estimates
+    def estimate(self, now: float):
+        """Return (p_forward, mean_burst) from packets old enough to be judged."""
+        wait = 2.0 * (self.srtt or 0.2) + 0.05
+        resolved = [r for r in self.pkts if now - r[0] > wait or r[1]]
+        if len(resolved) < self.min_samples:
+            return self.prior_p, self.prior_burst
+        lost_flags = [not r[1] for r in resolved]
+        p_rt = sum(lost_flags) / len(lost_flags)
+        p = 1.0 - math.sqrt(max(0.0, 1.0 - p_rt))
+        runs, cur = [], 0
+        for f in lost_flags:
+            if f:
+                cur += 1
+            elif cur:
+                runs.append(cur); cur = 0
+        if cur:
+            runs.append(cur)
+        burst = sum(runs) / len(runs) if runs else 1.0
+        return p, max(1.0, burst)
+
+    def copies_needed(self, p: float, burst: float) -> int:
+        if p <= 1e-4:
+            return 1
+        pc = min(0.95, max(p, 1.0 - 1.0 / burst))     # P(next copy also lost | this one lost)
+        if p <= self.eps:
+            return 1
+        c = 1 + math.ceil(math.log(self.eps / p) / math.log(pc))
+        return max(1, min(self.c_max, c))
+
+    # ---- decision
+    def select(self, unacked, newest, ctx):
+        now = ctx["now"]
+        last_tx = ctx["last_tx"]
+        p, burst = self.estimate(now)
+        c = self.copies_needed(p, burst)
+        self.last_c = c
+        overdue_age = 1.25 * (self.srtt or 0.2) + 0.03
+        pick = []
+        for i in unacked:
+            if i == newest:
+                continue
+            if self.copies.get(i, 0) < c or now - last_tx.get(i, now) > overdue_age:
+                pick.append(i)
+        return pick[: self.max_tokens - 1] + [newest]
 
 
 # ================================================================== UDP run
@@ -168,6 +265,7 @@ def run_udp(trace: Trace, cond: Condition, seed: int, policy: Policy,
         stats["retx_packets"] += 1 if is_retx else 0
         for i in idxs:
             last_tx[i] = t
+        policy.on_sent(t, list(idxs))
         arr = path.fwd.send(t, size)
         if arr is None:
             stats["lost_fwd"] += 1
@@ -189,7 +287,7 @@ def run_udp(trace: Trace, cond: Condition, seed: int, policy: Policy,
     def on_gen(t: float, i: int):
         nonlocal newest
         newest = i
-        idxs = policy.select(unacked_upto(i), i, {"rtt": rtt, "now": t})
+        idxs = policy.select(unacked_upto(i), i, {"rtt": rtt, "now": t, "last_tx": last_tx})
         if i not in idxs:
             idxs = idxs + [i]
         send_packet(t, sorted(set(idxs)), False)
@@ -221,6 +319,7 @@ def run_udp(trace: Trace, cond: Condition, seed: int, policy: Policy,
     def on_ack(t: float, rc: int, sack: frozenset, tx_time: float):
         nonlocal cum, sacked, backoff
         rtt.sample(t - tx_time)
+        policy.on_ack(t, tx_time, t - tx_time)
         progress = rc > cum or bool(sack - sacked)
         cum = max(cum, rc)
         sacked = {x for x in (sacked | sack) if x >= cum}
@@ -354,9 +453,11 @@ def make_protocol(name: str) -> Callable[..., RunResult]:
     if name == "tcp":
         return lambda tr, c, s, speed=1.0: run_tcp(tr, c, s, speed)
     if name == "eloquent":
-        pol = EloquentPolicy(10)
+        mk = lambda: EloquentPolicy(10)
+    elif name == "adaptive":
+        mk = lambda: AdaptivePolicy()
     elif name.startswith("fixed"):
-        pol = FixedPolicy(int(name[5:]))
+        mk = lambda: FixedPolicy(int(name[5:]))
     else:
         raise KeyError(name)
-    return lambda tr, c, s, speed=1.0: run_udp(tr, c, s, pol, speed)
+    return lambda tr, c, s, speed=1.0: run_udp(tr, c, s, mk(), speed)

@@ -67,5 +67,32 @@ class TestSim(unittest.TestCase):
         self.assertAlmostEqual(r.metrics()["redundancy"], 0.0)
 
 
+# ---- adaptive policy (stage 1)
+class TestAdaptive(unittest.TestCase):
+    def _run(self, name, cid, seed=0):
+        tr = trace()
+        return S.make_protocol(name)(tr, N.condition_by_id(cid), seed).metrics()
+
+    def test_clean_network_uses_little_redundancy(self):
+        a, e = self._run("adaptive", 1), self._run("eloquent", 1)
+        self.assertLess(a["redundancy"], 0.3 * e["redundancy"])
+        self.assertLess(a["stall_ratio"], 0.01)
+
+    def test_bernoulli_still_protects(self):
+        a = self._run("adaptive", 4)
+        t = self._run("tcp", 4)
+        self.assertLess(a["stall_ratio"], t["stall_ratio"])
+
+    def test_cheaper_than_eloquent_at_high_rtt(self):
+        a, e = self._run("adaptive", 10), self._run("eloquent", 10)
+        self.assertLess(a["redundancy"], e["redundancy"])
+
+    def test_copies_needed_grows_with_loss(self):
+        p = S.AdaptivePolicy()
+        self.assertEqual(p.copies_needed(0.0, 1.0), 1)
+        self.assertGreater(p.copies_needed(0.05, 4.0), p.copies_needed(0.05, 1.0))
+        self.assertGreaterEqual(p.copies_needed(0.05, 1.0), p.copies_needed(0.01, 1.0))
+
+
 if __name__ == "__main__":
     unittest.main()
