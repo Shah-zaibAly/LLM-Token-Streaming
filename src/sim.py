@@ -39,7 +39,17 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Sequence
 
 import metrics as M
+from controller import (
+    AdaptiveController,
+    ControllerConfig,
+    DupController,
+    EloquentController,
+    FixedController,
+)
 from netmodel import Condition, Path, UDP_IP_OVERHEAD
+from packet import DonePacket, decode_packet, encode_packet
+from receiver import Receiver
+from sender import Sender
 from tokentrace import Trace
 
 # ---- wire sizes (bytes) ------------------------------------------------------
@@ -58,6 +68,7 @@ class RunResult:
     log: M.SessionLog
     ideal_t: List[float]
     extra: Dict[str, float] = field(default_factory=dict)
+    traces: Dict[str, list] = field(default_factory=dict)
 
     def metrics(self) -> Dict[str, float]:
         m = M.compute_metrics(self.log, self.ideal_t)
@@ -65,6 +76,16 @@ class RunResult:
         m["redundancy"] = self.extra.get("token_entries", n) / n - 1.0
         m["wire_bytes_per_token"] = self.log.bytes_sent / n
         m["packets_per_token"] = self.extra.get("packets", n) / n
+        for key in (
+            "underrun_count",
+            "underrun_time_s",
+            "underrun_ratio",
+            "qoe_paced",
+            "redundancy_dropped_by_bucket",
+            "prebuf_chosen_ms",
+        ):
+            if key in self.extra:
+                m[key] = self.extra[key]
         return m
 
 
@@ -447,11 +468,213 @@ def _finish(trace, cond, gen, first_arrival, stats, path) -> RunResult:
     return RunResult(log, ideal, extra)
 
 
+# =============================================================== UDP v2 run
+V2_MODES = {
+    "eloquent",
+    "fixed2",
+    "fixed4",
+    "fixed8",
+    "dup",
+    "adaptive_only",
+    "pacing_only",
+    "full",
+}
+
+
+def _make_v2_controller_and_pacing(mode: str, cfg: ControllerConfig):
+    if mode == "eloquent":
+        return EloquentController(cfg.max_tokens_per_pkt), False
+    if mode == "dup":
+        return DupController(), False
+    if mode.startswith("fixed"):
+        return FixedController(int(mode[5:]), cfg.max_tokens_per_pkt), False
+    if mode == "adaptive_only":
+        return AdaptiveController(cfg, buffer_aware=False), False
+    if mode == "pacing_only":
+        return FixedController(cfg.fixed_k, cfg.max_tokens_per_pkt), True
+    if mode == "full":
+        return AdaptiveController(cfg, buffer_aware=True), True
+    raise KeyError(f"unknown v2 mode: {mode}")
+
+
+def run_udp_v2(
+    trace: Trace,
+    cond: Condition,
+    seed: int,
+    mode: str,
+    cfg: Optional[ControllerConfig] = None,
+    speed: float = 1.0,
+    rto_floor: float = 0.05,
+) -> RunResult:
+    """Run the shared Sender + Receiver + binary packet codec over netmodel.Path."""
+    cfg = cfg or ControllerConfig()
+    controller, paced = _make_v2_controller_and_pacing(mode, cfg)
+    sim, path = _Sim(), Path(cond, seed)
+    gen = trace.gen_times(speed)
+    n = len(gen)
+    payloads = [tok.text.encode("utf-8") for tok in trace.tokens]
+
+    trace_rate = trace.mean_rate_tps() * speed
+    display_rate = max(1.0, cfg.display_rate_ratio * trace_rate) if trace_rate > 0 else 20.0
+    session_id = seed & 0xFFFF
+
+    sender = Sender(session_id, controller, cfg, rto_floor=rto_floor)
+    receiver = Receiver(
+        session_id,
+        cfg,
+        paced=paced,
+        display_rate_tps=display_rate if paced else None,
+        rtt_hint_ms=cond.rtt_ms,
+    )
+
+    lost_fwd = 0
+    lost_events: List[tuple] = []  # (send_time, seq, was_lost)
+    rto_gen = 0
+    rx_tick_gen = 0
+    done_scheduled = False
+
+    def send_data_pkt(send_t: float, pkt, wire_size: int) -> None:
+        nonlocal lost_fwd
+        raw = encode_packet(pkt)
+        arr = path.fwd.send(send_t, wire_size)
+        if arr is None:
+            lost_fwd += 1
+            lost_events.append((send_t, pkt.seq, True))
+        else:
+            lost_events.append((send_t, pkt.seq, False))
+            sim.at(arr, on_recv_raw_fwd, raw)
+
+    def send_feedback_pkts(t: float, fbs) -> None:
+        for fb in fbs:
+            raw = encode_packet(fb)
+            size = UDP_IP_OVERHEAD + len(raw)
+            arr = path.rev.send(t, size)
+            if arr is not None:
+                sim.at(arr, on_recv_raw_rev, raw)
+
+    def schedule_sender_rto() -> None:
+        nonlocal rto_gen
+        dl = sender.next_timeout()
+        if dl is None:
+            return
+        rto_gen += 1
+        sim.at(dl, on_sender_timeout, rto_gen)
+
+    def schedule_rx_tick() -> None:
+        nonlocal rx_tick_gen
+        nt = receiver.next_event_time()
+        if nt is None:
+            return
+        rx_tick_gen += 1
+        sim.at(nt, on_rx_tick, rx_tick_gen)
+
+    def dispatch_emitted(now: float, emitted) -> None:
+        for send_t, pkt, wire_size in emitted:
+            if send_t > now + 1e-12:
+                sim.at(send_t, lambda _t, st=send_t, p=pkt, ws=wire_size: send_data_pkt(st, p, ws))
+            else:
+                send_data_pkt(now, pkt, wire_size)
+
+    def on_gen(t: float, i: int) -> None:
+        nonlocal done_scheduled
+        emitted = sender.on_token(t, i, payloads[i])
+        dispatch_emitted(t, emitted)
+        schedule_sender_rto()
+        if i == n - 1 and not done_scheduled:
+            done_scheduled = True
+            # Send DONE on the next beat after the last DATA packet departs
+            last_send_t = max(st for st, _, _ in emitted) if emitted else t
+            raw_done = encode_packet(DonePacket(session_id=session_id, total_tokens=n))
+            arr = path.fwd.send(last_send_t + 1e-6, UDP_IP_OVERHEAD + len(raw_done))
+            if arr is not None:
+                sim.at(arr, on_recv_raw_fwd, raw_done)
+
+    def on_recv_raw_fwd(t: float, raw: bytes) -> None:
+        pkt = decode_packet(raw)
+        if isinstance(pkt, DonePacket):
+            fbs = receiver.on_done(t, pkt)
+        else:
+            fbs = receiver.on_data(t, pkt)
+        send_feedback_pkts(t, fbs)
+        schedule_rx_tick()
+
+    def on_recv_raw_rev(t: float, raw: bytes) -> None:
+        fb = decode_packet(raw)
+        sender.on_feedback(t, fb)
+        schedule_sender_rto()
+
+    def on_sender_timeout(t: float, g: int) -> None:
+        if g != rto_gen:
+            return
+        emitted = sender.on_timeout(t)
+        dispatch_emitted(t, emitted)
+        schedule_sender_rto()
+
+    def on_rx_tick(t: float, g: int) -> None:
+        if g != rx_tick_gen:
+            return
+        _shown, fbs = receiver.on_tick(t)
+        send_feedback_pkts(t, fbs)
+        schedule_rx_tick()
+
+    for i, g in enumerate(gen):
+        sim.at(g, on_gen, i)
+    sim.run(gen[-1] + HORIZON_AFTER_LAST_GEN)
+
+    display = receiver.get_display_times(n)
+    log = M.SessionLog(
+        request_t=0.0,
+        gen_t=list(gen),
+        display_t=display,
+        bytes_sent=int(sender.stats["wire_bytes"]),
+        unique_bytes=trace.payload_bytes(),
+    )
+    lag = cond.rtt_ms / 2000.0
+    ideal = M.ideal_from_trace(gen, lag)
+    extra: Dict[str, float] = {
+        "packets": sender.stats["packets"],
+        "token_entries": sender.stats["token_entries"],
+        "wire_bytes": sender.stats["wire_bytes"],
+        "retx_packets": sender.stats["retx_packets"],
+        "lost_fwd": lost_fwd,
+        "loss_fwd_measured": path.fwd.loss_rate_measured,
+        "redundancy_dropped_by_bucket": sender.stats["redundancy_dropped_by_bucket"],
+        "feedbacks_sent": receiver.feedbacks_sent,
+        "prebuf_chosen_ms": receiver.prebuf_chosen_ms,
+    }
+    if paced:
+        pm = M.compute_paced_metrics(
+            log,
+            display_rate,
+            lag,
+            underrun_count=receiver.underrun_count,
+            underrun_time_s=receiver.underrun_time_s,
+        )
+        extra.update(pm)
+    else:
+        extra["underrun_count"] = 0.0
+        extra["underrun_time_s"] = 0.0
+        extra["underrun_ratio"] = 0.0
+        extra["qoe_paced"] = M.qoe(display, M.ideal_from_speed(0.0, gen[0] + lag, display_rate, n))
+
+    traces = {
+        "k_log": sender.k_log,
+        "buffer_trace": receiver.buffer_trace,
+        "lost_events": lost_events,
+    }
+    return RunResult(log, ideal, extra, traces)
+
+
 # ------------------------------------------------------------------ registry
-def make_protocol(name: str) -> Callable[..., RunResult]:
+def make_protocol(name: str, cfg: Optional[ControllerConfig] = None) -> Callable[..., RunResult]:
     """Return f(trace, cond, seed, speed=1.0) -> RunResult for a protocol name."""
     if name == "tcp":
         return lambda tr, c, s, speed=1.0: run_tcp(tr, c, s, speed)
+    if name in ("adaptive_only", "pacing_only", "full", "dup"):
+        return lambda tr, c, s, speed=1.0: run_udp_v2(tr, c, s, name, cfg=cfg, speed=speed)
+    if name.startswith("v2_"):
+        sub = name[3:]
+        return lambda tr, c, s, speed=1.0: run_udp_v2(tr, c, s, sub, cfg=cfg, speed=speed)
     if name == "eloquent":
         mk = lambda: EloquentPolicy(10)
     elif name == "adaptive":

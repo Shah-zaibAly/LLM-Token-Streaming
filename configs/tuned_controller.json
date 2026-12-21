@@ -1,0 +1,21 @@
+{
+  "loss_floor": 0.01,
+  "burst_mult": 1.0,
+  "buf_high_ms": 300.0,
+  "buf_low_ms": 100.0,
+  "k_max": 6,
+  "max_tokens_per_pkt": 10,
+  "loss_window": 64,
+  "ewma_alpha_p": 0.25,
+  "ewma_alpha_b": 0.35,
+  "rtt_alpha": 0.125,
+  "display_rate_ratio": 0.8,
+  "prebuf_min_ms": 30.0,
+  "prebuf_max_ms": 300.0,
+  "prebuf_rtt_mult": 1.0,
+  "prebuf_burst_mult": 1.0,
+  "feedback_interval_ms": 30.0,
+  "rate_limit_bps": null,
+  "bucket_burst_bytes": 4096,
+  "fixed_k": 4
+}

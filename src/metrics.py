@@ -142,6 +142,34 @@ def compute_metrics(log: SessionLog, ideal_t: Sequence[float]) -> Dict[str, floa
     return m
 
 
+def compute_paced_metrics(
+    log: SessionLog,
+    display_rate_tps: float,
+    lag: float,
+    underrun_count: int = 0,
+    underrun_time_s: float = 0.0,
+) -> Dict[str, float]:
+    """Metrics specific to paced playout mode (Andes-style steady consumption)."""
+    n_total = len(log.display_t)
+    finite = [d for d in log.display_t if not math.isinf(d)]
+    n = len(finite)
+    if n == 0 or not log.gen_t or display_rate_tps <= 0:
+        return {
+            "qoe_paced": 0.0,
+            "underrun_count": float(underrun_count),
+            "underrun_time_s": float(underrun_time_s),
+            "underrun_ratio": 1.0 if n_total else 0.0,
+        }
+    ideal_paced = ideal_from_speed(log.request_t, log.gen_t[0] + lag, display_rate_tps, n_total)
+    span = finite[-1] - finite[0]
+    return {
+        "qoe_paced": qoe(log.display_t, ideal_paced),
+        "underrun_count": float(underrun_count),
+        "underrun_time_s": float(underrun_time_s),
+        "underrun_ratio": (underrun_time_s / span) if span > 0 else 0.0,
+    }
+
+
 # --------------------------------------------------------------- statistics
 # two-sided 97.5% Student t critical values, degrees of freedom 1..30
 _T975 = [12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228,
