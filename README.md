@@ -1,41 +1,83 @@
-# LLM token streaming: buffer-aware adaptive redundancy  (EE353 project)
+# Buffer-Aware Adaptive Redundancy for LLM Token Streaming (EE353)
 
-Status: Stage 2 milestone. Foundations + baselines (TCP model, Eloquent-style, fixed-k)
-in a virtual-time simulator. The adaptive controller is the next stage.
+End-to-end prototype, virtual-time simulator, real OS TCP/UDP socket drivers, experiment suite, presentation dashboard, report, and viva notes.
 
-Needs Python 3.9+. Only `matplotlib` is needed for plots (`pip install matplotlib`).
-No other packages. (`playwright` is only needed to rebuild the report PDF.)
+**Status:** Complete & presentation-ready (Phase 3 tuned & evaluated on 17 real Ollama traces, real-socket Linux scripts ready, offline interactive web frontend included, 66/66 tests passing).
 
-## Run (PowerShell, inside this folder)
+Needs **Python 3.9+** (standard library only for the simulator, real-socket drivers, tests, and web dashboard!). `matplotlib` is optional (`eval_phase3.py` and `run_secondary_and_plots.py` fall back to Pillow automatically if `matplotlib` is not installed).
 
-    python -m unittest discover -s tests -v          # 34 tests, all should say ok
-    python make_traces.py                             # synthetic traces -> traces_synthetic/
-    python analysis/validate_netmodel.py              # network model check + plot
-    python experiments/run_initial.py --seeds 30      # all baselines x 11 conditions (about 5 s)
+---
 
-Outputs go to `results/`: `initial_runs.csv` (one row per run), `initial_summary.csv`
-(mean and 95% CI), `fig1_stall_redundancy.png`, `fig2_timeline.png`.
-`run_initial.py` uses `traces/` (real Ollama traces) if it has files, otherwise
-`traces_synthetic/`; the figure footer says which.
+## 1. Launch the Presentation Frontend (Offline, Zero Installs)
 
-## Record REAL traces (needs Ollama running)
+```powershell
+python app/server.py
+```
+Then open **http://127.0.0.1:8000** in your browser.
+- **Tab 1 — Live Streaming Demo:** side-by-side real-time token replay (`TCP + SSE` vs `Eloquent-style UDP` vs `Full Adaptive + Paced`), live red HOL-freeze badges, `k(t)` & playout-buffer meters, and synchronized Canvas telemetry chart.
+- **Tab 2 — Results & Ablations:** headline KPIs, interactive grouped bar chart (95% CIs), ablation table, full 11-condition summary, secondary short/long lengths, 1 Mbps fairness budget, and generated figures.
+- **Tab 3 — Controller Sandbox:** live sliders for all 5 controller rules, token-bucket rate limit, and custom loss/burst/RTT/bandwidth paths — with one-click replay in Tab 1.
 
-    ollama pull llama3.2:1b
-    ollama pull qwen2.5:1.5b
-    python record_trace.py --models llama3.2:1b --runs 1     # quick test first
-    python record_trace.py                                    # 18 traces -> traces/
+---
 
-## Layout
-    src/tokentrace.py   load / save / synthesize token traces
-    src/netmodel.py     delay, jitter, Bernoulli + Gilbert-Elliott loss, rate limit, 11 conditions
-    src/sim.py          event simulator: UDP sender (Eloquent-style, fixed-k), TCP+SACK model, receiver
-    src/metrics.py      stall ratio, TTFT, jitter, redundancy, Andes QoE, 95% CI, Jain index
-    experiments/        run_initial.py, netem_setup.sh (same conditions with tc netem; Linux, untested)
-    tests/              unit tests
-    analysis/           network-model validation plot + csv
-    report/             milestone report builder and PDF
+## 2. Run All Tests (Unit + Real Sockets + Web App)
 
-## Honest limitations (also stated in the report)
-* TCP is a MODEL (SACK + RFC 6298 timer; no congestion window, no TLP/RACK), not the Linux kernel.
-* Eloquent-style is our re-implementation from the paper, not the authors' code.
-* Results so far use SYNTHETIC traces until real Ollama traces are recorded.
+```powershell
+python -m unittest discover -s tests -v
+```
+
+---
+
+## 3. Reproduce Tuning, Evaluation & Plots
+
+```powershell
+python experiments/tune_controller.py          # disjoint tuning seeds 1000..1009 -> configs/tuned_controller.json
+python experiments/eval_phase3.py --seeds 30   # held-out seeds 0..29 -> results/phase3_*.csv + plots
+python experiments/run_secondary_and_plots.py  # short & long traces + fig_burst_sweep.png
+python experiments/fairness_test.py --sim-only # simulator 1 Mbps link budget preview
+```
+
+---
+
+## 4. Real Linux `tc netem`, `iperf3` & Wireshark Scripts (Ubuntu)
+
+```bash
+sudo -v
+python3 experiments/run_matrix.py --preset tonight --iface lo   # resumable real-socket matrix (~25-30 min)
+python3 experiments/fairness_test.py --iface lo --cond 11 --duration 10
+sudo bash experiments/capture_wireshark.sh lo
+```
+
+---
+
+## Folder Layout
+
+```text
+app/                offline HTTP/JSON server + interactive web dashboard (index.html, style.css, app.js)
+configs/            tuned_controller.json (selected on disjoint seeds 1000..1009)
+src/
+  tokentrace.py     load / save / synthesize token timing traces
+  netmodel.py       delay, jitter, Bernoulli + Gilbert-Elliott loss, rate limit, 11 conditions
+  packet.py         binary wire codec (DATA, FEEDBACK w/ 64-bit SACK/seq masks & NO_ECHO, DONE)
+  controller.py     ControllerConfig, NetworkEstimator, Eloquent/Fixed/Dup/Adaptive controllers
+  receiver.py       dedupe, in-order reassembly, periodic+triggered feedback, playout buffer & pacer
+  sender.py         shared Sender state machine, byte-level TokenBucket, RTO recovery, k_log
+  sim.py            virtual-time discrete-event simulator (legacy + shared v2)
+  realrun.py        real OS UDP socket driver reusing the exact shared Sender/Receiver
+  tcp_sse.py        real TCP + SSE baseline (CUBIC & BBR)
+  metrics.py        stall ratio, underrun ratio, TTFT, jitter, redundancy, Andes QoE, 95% CI, Jain
+experiments/        tune_controller.py, eval_phase3.py, run_matrix.py, fairness_test.py,
+                    run_secondary_and_plots.py, netem_setup.sh, capture_wireshark.sh
+traces/             17 real Ollama traces (llama3.2:1b ~86.6 tok/s, qwen2.5:1.5b ~98.7 tok/s)
+traces_synthetic/   synthetic fallback traces
+results/            CSVs and plots (fig_k_over_time.png, fig_burst_sweep.png, fig_phase3_comparison.png)
+report/             presentation_slides.md, viva_notes.md, final_report.md
+tests/              66 automated tests (unit, simulator, real sockets, web app)
+```
+
+---
+
+## Honest Limitations & Fixed Citations
+- Virtual-time TCP is a **SACK + RFC 6298 RTO model** (no cwnd/CUBIC/BBR); real kernel baselines come from `src/tcp_sse.py` on Linux.
+- Eloquent-style is our re-implementation of **Li et al., arXiv:2401.12961 (2024)**; Andes QoE/pacing follows **Liu et al., arXiv:2404.16283 (2024)**.
+- Traces come from small local models (`llama3.2:1b`, `qwen2.5:1.5b`); `qwen2.5-1.5b_short_0.json` was excluded due to cold-start latency.

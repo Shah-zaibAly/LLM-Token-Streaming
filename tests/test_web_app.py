@@ -1,0 +1,122 @@
+import json
+import os
+import sys
+import threading
+import unittest
+import urllib.error
+import urllib.request
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from app import server as app_server
+
+
+class TestWebApp(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = app_server.create_server("127.0.0.1", 0)
+        cls.port = cls.srv.server_address[1]
+        cls.base = f"http://127.0.0.1:{cls.port}"
+        cls.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        cls.thread = threading.Thread(target=cls.srv.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+        cls.thread.join(timeout=3)
+
+    def _get(self, path: str):
+        with self.opener.open(self.base + path, timeout=10) as resp:
+            return resp.status, resp.headers.get("Content-Type", ""), resp.read()
+
+    def _post_json(self, path: str, body: dict):
+        data = json.dumps(body).encode("utf-8")
+        req = urllib.request.Request(
+            self.base + path,
+            data=data,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with self.opener.open(req, timeout=20) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+
+    def test_static_and_figure_routes(self):
+        st, ct, body = self._get("/")
+        self.assertEqual(st, 200)
+        self.assertIn("text/html", ct)
+        self.assertIn(b"Buffer-Aware Adaptive Redundancy", body)
+
+        st, ct, body = self._get("/static/app.js")
+        self.assertEqual(st, 200)
+        self.assertIn(b"/api/simulate", body)
+
+        st, ct, body = self._get("/static/style.css")
+        self.assertEqual(st, 200)
+        self.assertIn(b"--full", body)
+
+        st, ct, body = self._get("/results/fig_k_over_time.png")
+        self.assertEqual(st, 200)
+        self.assertIn("image/png", ct)
+        self.assertTrue(body.startswith(b"\x89PNG"))
+
+    def test_path_traversal_blocked(self):
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._get("/static/../server.py")
+        self.assertIn(ctx.exception.code, (403, 404))
+
+        with self.assertRaises(urllib.error.HTTPError) as ctx2:
+            self._get("/results/../configs/tuned_controller.json")
+        self.assertIn(ctx2.exception.code, (403, 404))
+
+    def test_api_meta(self):
+        st, _, raw = self._get("/api/meta")
+        self.assertEqual(st, 200)
+        meta = json.loads(raw.decode("utf-8"))
+        self.assertEqual(len(meta["conditions"]), 11)
+        self.assertGreaterEqual(len(meta["traces"]), 17)
+        self.assertEqual(len(meta["presets"]), 4)
+        self.assertIn("k_max", meta["tuned_config"])
+
+    def test_api_results(self):
+        st, _, raw = self._get("/api/results")
+        self.assertEqual(st, 200)
+        res = json.loads(raw.decode("utf-8"))
+        self.assertGreater(len(res["phase3_summary"]), 0)
+        self.assertEqual(len(res["phase3_ablation"]), 4)
+        self.assertGreater(len(res["secondary_lengths"]), 0)
+        self.assertGreater(len(res["fairness"]), 0)
+
+    def test_api_simulate_default_preset(self):
+        st, data = self._post_json("/api/simulate", {"cond_id": 7, "seed": 1, "driver": "sim"})
+        self.assertEqual(st, 200)
+        self.assertEqual(data["condition"]["id"], 7)
+        self.assertEqual(len(data["tokens"]), 300)
+        for p in ("tcp", "eloquent", "full"):
+            self.assertEqual(data["runs"][p]["metrics"]["delivered_fraction"], 1.0, p)
+            self.assertIsInstance(data["runs"][p]["stall_events"], list)
+        self.assertEqual(len(data["runs"]["full"]["k_log"]), 300)
+        self.assertGreater(len(data["runs"]["full"]["buffer_trace"]), 0)
+        self.assertGreater(data["runs"]["tcp"]["metrics"]["stall_ratio"], 0.0)
+
+    def test_api_simulate_custom_config_and_rate_limit(self):
+        st, data = self._post_json(
+            "/api/simulate",
+            {
+                "custom_cond": {"loss_model": "ge", "loss": 0.06, "burst": 4, "rtt_ms": 80, "bw_mbps": 2},
+                "config": {"loss_floor": 0.005, "burst_mult": 1.5, "buf_low_ms": 150, "buf_high_ms": 400, "k_max": 8, "rate_limit_bps": 40000},
+                "seed": 3,
+                "driver": "sim",
+            },
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(data["config"]["k_max"], 8)
+        self.assertEqual(data["config"]["rate_limit_bps"], 40000.0)
+        self.assertEqual(data["runs"]["full"]["metrics"]["delivered_fraction"], 1.0)
+
+
+if __name__ == "__main__":
+    unittest.main()
