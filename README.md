@@ -74,7 +74,7 @@ experiments/        tune_controller.py, eval_phase3.py, run_matrix.py, fairness_
 traces/             17 real Ollama traces (llama3.2:1b ~86.6 tok/s, qwen2.5:1.5b ~98.7 tok/s)
 traces_synthetic/   synthetic fallback traces
 results/            simulator + Linux CSVs, PNG figures, and .pcap captures
-report/             final_report.md, presentation_slides.md, viva_notes.md
+report/             final_report.md
 tests/              72 unit, simulator, real-socket, and web-app tests
 ```
 
