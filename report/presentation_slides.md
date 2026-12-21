@@ -59,20 +59,20 @@
 - **Simulator (`n = 30` held-out seeds `0..29`):** 11 conditions × 8 protocols × **both `raw` and shared-`paced` (`0.8×`, `50 ms` pre-buffer)** = `5,280` runs.
 - **Real Ubuntu Linux `tc netem` (`n = 10` trials):** 6 key conditions (`#1, #4, #6, #7, #10, #11`) × 5 protocols (`tcp_cubic`, `tcp_bbr`, `eloquent`, `fixed4`, `full`) × **`raw` & `paced`** = `600` rows, 100% delivered.
 - **Fairness & captures:** real `iperf3` TCP CUBIC on 1 Mbps `tc netem` (`#11`) + `tshark` `.pcap` captures on `#6`.
-- **Verification:** `71/71` unit, simulator, real-socket, and web-dashboard tests pass.
+- **Verification:** `72/72` unit, simulator, real-socket, and web-dashboard tests pass. Simulated TCP models Linux TCP CUBIC (`IW10` `cwnd`, RFC 8312 backoff, SACK recovery, and `cwnd = 1 MSS` RTO collapse).
 
-**Speaker notes:** Point out that evaluating TCP with the exact same shared pacer ensures fair attribution of gains between transport redundancy and client pacing.
+**Speaker notes:** Point out that evaluating TCP CUBIC with the exact same shared pacer ensures fair attribution of gains between transport redundancy and client pacing.
 
 ---
 
 ## Slide 7 — Simulator Results: Fair `Raw` vs Shared-`Paced` (`n = 30`)
 - Figures: `results/fig_phase3_comparison.png` & `results/fig_burst_sweep.png`
-- **Raw mode (no pacer):** `full_k10` cleanly beats TCP model on `#4` (`0.00%` vs `2.33±1.09%`), `#6` (`0.11±0.21%` vs `2.37±1.91%`), and `#11` (`0.12±0.22%` vs `2.31±1.90%`), while cutting redundancy vs Eloquent (`0.00` vs `5.46` clean; `3.27` vs `5.73` `#6`).
-- **Shared-Paced mode (both TCP and UDP get `0.8×` pacer + `50 ms` pre-buffer):**
-  - **Honest finding:** simulated `TCP (paced)` drops to `0.13±0.26%` (`#6`) and `0.41±0.57%` (`#7`), overlapping `full_k10 (paced)` (`0.00±0.00%` `#6`, `0.45±0.84%` `#7`) → **no clear difference** in simulator paced stall ratio!
-  - Redundancy savings remain **strongly separated** everywhere (`r=0.00` vs `5.46` clean; `r=2.51` vs `5.73` `#6`; `r=2.67` vs `8.86` `#10`).
+- **Raw mode (no pacer):** `full_k10` cleanly separates below simulated `TCP CUBIC` on 6 conditions (`#3, #4, #6, #7, #8, #11`) — e.g., `#6`: **`0.11±0.21%`** vs **`11.14±9.33%`**; `#7`: **`1.24±0.91%`** vs **`25.82±15.07%`**.
+- **Shared-Paced mode (both TCP CUBIC and UDP get `0.8×` pacer + `50 ms` pre-buffer):**
+  - `full_k10 (paced)` still cleanly separates below `TCP CUBIC (paced)` on `#6` (`0.00%` vs `8.24±7.77%`), `#7` (`0.45±0.84%` vs `20.62±13.10%`), `#8` (`0.00%` vs `8.75±8.54%`), and `#11` (`0.00%` vs `8.25±7.77%`).
+  - Redundancy savings vs Eloquent are **strongly separated** everywhere (`r=0.00` vs `5.46` clean; `r=2.51` vs `5.73` `#6`; `r=2.67` vs `8.86` `#10`), while stall CIs overlap vs `eloquent (paced)` (*no clear difference* in stall).
 
-**Speaker notes:** Highlight our scientific honesty here—in the cwnd-free simulator, pacing alone hides most simulated TCP stalls. Next slide shows what happens on **real Linux kernel TCP**!
+**Speaker notes:** Highlight that once we add realistic RFC 8312 CUBIC `cwnd` + RTO collapse to the simulator, simulator TCP closely matches real Linux kernel TCP CUBIC!
 
 ---
 
@@ -119,9 +119,8 @@
 ## Slide 11 — Honest Tradeoffs & Limitations
 - **Pacing latency tradeoff:** `0.8×` pacing adds **+50 ms TTFT** (`107` vs `57 ms` clean in sim; `111` vs `60 ms` on Linux) and extends TTLT (`4.16 s` vs `3.30 s` clean), lowering raw-timeline QoE (`~0.79–0.82`) while paced QoE stays `0.93–0.98`.
 - **Statistical honesty:**
-  - In simulator `paced` mode, 95% CIs overlap between `full_k10` and `tcp`/`eloquent` across all 11 conditions (**no clear difference**).
-  - On Linux, `full` separates cleanly below `tcp_cubic` (`#6 raw`, `#7 raw/paced`, `#11 paced`), while overlapping `tcp_bbr` and `eloquent (paced)` (**no clear difference** in stall ratio; big redundancy savings vs Eloquent).
-- **Scope limits:** Simulated TCP lacks cwnd/CUBIC/BBR; Eloquent-style is a re-implementation; traces come from small local models (~87–99 tok/s); `tc netem` is emulation, not open internet.
+  - Across both simulator and real Linux, `full (paced)` cleanly beats `TCP CUBIC (paced)` on bursty/bottleneck loss (`#6, #7, #8, #11` in sim; `#7, #11` on Linux), while overlapping `eloquent (paced)` and real Linux `tcp_bbr (paced)` on stall ratio (**no clear difference** in stall ratio; 2–3.6× redundancy savings vs Eloquent and lower 1 Mbps TTFT vs BBR).
+- **Scope limits:** Simulated TCP models CUBIC+SACK+RTO (omits TLP/RACK and BBR); Eloquent-style is a re-implementation; traces come from small local models (~87–99 tok/s); `tc netem` is emulation, not open internet.
 
 **Speaker notes:** Examiners respect honest boundaries and transparent CI reporting far more than overclaiming.
 

@@ -2,7 +2,7 @@
 
 **Team:** `[TEAM_FILL: Names, Roll Numbers]`  
 **Date:** December 21, 2026  
-**Code & Reproducibility:** `src/`, `experiments/`, `configs/spec_controller.json`, `configs/tuned_controller.json`, `app/`, `tests/` (`71/71` passing)
+**Code & Reproducibility:** `src/`, `experiments/`, `configs/spec_controller.json`, `configs/tuned_controller.json`, `app/`, `tests/` (`72/72` passing)
 
 ---
 
@@ -58,7 +58,7 @@ In `paced` mode, **every** protocol (TCP, Eloquent, Fixed, Dup, and Full) holds 
 - **Held-out simulator evaluation (`experiments/eval_phase3.py`):** `n = 30` held-out seeds (`0..29`), all 11 conditions × 8 protocols (`tcp`, `eloquent`, `fixed2`, `fixed4`, `fixed8`, `dup`, `full_k10`, `full_k6`) × **both `raw` and `paced` modes** (`5,280` runs, 100% delivered).
 - **Real Linux `tc netem` socket evaluation (`experiments/run_matrix.py`):** Ubuntu Linux (`Python 3.12.3`, kernel `tcp_cubic` and `tcp_bbr` loaded via `modprobe tcp_bbr`) on `lo` with `tc netem`, `n = 10` trials × 6 key conditions (`[1, 4, 6, 7, 10, 11]`) × 5 protocols (`tcp_cubic`, `tcp_bbr`, `eloquent`, `fixed4`, `full` using `configs/spec_controller.json`) × **both `raw` and `paced` modes** (`600` rows, 100% delivered).
 - **Real `iperf3` fairness & `tshark` packet captures:** `experiments/fairness_test.py` (`iperf3` TCP CUBIC `sum_received` on Condition 11, 1 Mbps `tc netem`) and `experiments/capture_wireshark.sh` (`tshark` on Condition 6).
-- **Automated verification:** `71/71` unit, simulator, real-socket, and web-dashboard tests pass (`python3 -m unittest discover -s tests -v`).
+- **Automated verification:** `72/72` unit, simulator, real-socket, and web-dashboard tests pass (`python3 -m unittest discover -s tests -v`). Simulated TCP in `src/sim.py::run_tcp` models Linux TCP CUBIC (`IW10` byte-based `cwnd`, RFC 8312 CUBIC growth + `0.7×` loss backoff, RFC 6675 SACK recovery, and RFC 5681 `cwnd = 1 MSS` RTO collapse with `tcp_collapse_retrans` and exponential backoff).
 
 ---
 
@@ -66,46 +66,46 @@ In `paced` mode, **every** protocol (TCP, Eloquent, Fixed, Dup, and Full) holds 
 
 ### 5.1 Main Matrix — Virtual-Time Simulator (`n = 30` Held-Out Seeds `0..29`, 100% Delivered)
 
-Values show `mean stall ratio % ± 95% CI | extra copies/token` from `results/phase3_summary.csv`.
+Values show `mean stall ratio % ± 95% CI | extra copies/token` from `results/phase3_summary.csv` (TCP uses our RFC 8312 CUBIC + SACK + RTO model).
 
 #### A. Raw Display Mode (No Playout Pacer)
 
-| Cond | Description | TCP (model, raw) | Eloquent-style (raw) | Fixed k=4 (raw) | Dup 2× (raw) | Full `k_max=10` (raw) | Full `k_max=6` (raw) |
+| Cond | Description | TCP CUBIC (sim, raw) | Eloquent-style (raw) | Fixed k=4 (raw) | Dup 2× (raw) | Full `k_max=10` (raw) | Full `k_max=6` (raw) |
 |---:|---|---|---|---|---|---|---|
 | 1 | Clean, RTT 50 ms | 0.00±0.00 \| r0.00 | 0.00±0.00 \| r5.46 | 0.00±0.00 \| r3.97 | 0.00±0.00 \| r1.00 | **0.00±0.00 \| r0.00** | 0.00±0.00 \| r0.00 |
-| 2 | Bern 1%, RTT 50 ms | 0.20±0.29 \| r0.01 | 0.00±0.00 \| r5.47 | 0.00±0.00 \| r3.97 | 0.00±0.00 \| r1.06 | **0.00±0.00 \| r1.45** | 0.00±0.00 \| r1.45 |
-| 3 | Bern 3%, RTT 50 ms | 1.10±0.82 \| r0.04 | 0.00±0.00 \| r5.48 | 0.00±0.00 \| r3.97 | 0.00±0.00 \| r1.23 | **0.00±0.00 \| r2.37** | 0.00±0.00 \| r2.37 |
-| 4 | Bern 5%, RTT 50 ms | 2.33±1.09 \| r0.07 | 0.00±0.00 \| r5.49 | 0.00±0.00 \| r3.97 | 0.00±0.00 \| r1.28 | **0.00±0.00 \| r2.77** | 0.00±0.00 \| r2.77 |
-| 5 | GE 5% b=2, RTT 50 ms | 1.63±0.90 \| r0.06 | 0.25±0.51 \| r5.67 | 0.03±0.06 \| r4.05 | 0.00±0.00 \| r1.27 | **1.19±2.43 \| r3.29** | 1.19±2.43 \| r3.27 |
-| 6 | GE 5% b=4, RTT 50 ms | 2.37±1.91 \| r0.08 | 1.54±2.83 \| r5.73 | 1.34±2.51 \| r3.99 | 0.53±0.45 \| r1.25 | **0.11±0.21 \| r3.27** | 0.11±0.21 \| r3.13 |
-| 7 | GE 5% b=8, RTT 50 ms | 2.83±2.59 \| r0.11 | 5.14±6.08 \| r6.37 | 4.31±4.42 \| r4.65 | 1.72±1.76 \| r1.49 | **1.24±0.91 \| r2.65** | 1.04±0.76 \| r2.64 |
-| 8 | GE 5% b=4, RTT 20 ms | 0.92±0.93 \| r0.07 | 0.84±1.46 \| r3.12 | 0.55±0.97 \| r2.91 | 0.85±0.92 \| r1.07 | **0.08±0.16 \| r1.91** | 0.08±0.16 \| r1.89 |
-| 9 | GE 5% b=4, RTT 100 ms | 2.29±1.59 \| r0.11 | 2.33±4.18 \| r8.80 | 3.69±3.50 \| r3.99 | 3.33±2.77 \| r1.20 | **1.33±1.98 \| r4.06** | 1.32±1.97 \| r3.26 |
-| 10 | GE 5% b=4, RTT 200 ms | 3.34±1.51 \| r0.44 | 3.10±5.08 \| r8.94 | 12.03±5.39 \| r3.99 | 16.46±4.94 \| r1.13 | **5.92±3.99 \| r3.96** | 6.13±3.98 \| r3.15 |
-| 11 | GE 5% b=4, 1 Mbps | 2.31±1.90 \| r0.08 | 1.55±2.84 \| r5.82 | 1.35±2.53 \| r3.99 | 0.59±0.45 \| r1.23 | **0.12±0.22 \| r3.35** | 0.12±0.21 \| r3.20 |
+| 2 | Bern 1%, RTT 50 ms | 0.26±0.27 \| r0.01 | 0.00±0.00 \| r5.47 | 0.00±0.00 \| r3.97 | 0.00±0.00 \| r1.06 | **0.00±0.00 \| r1.45** | 0.00±0.00 \| r1.45 |
+| 3 | Bern 3%, RTT 50 ms | 0.62±0.39 \| r0.03 | 0.00±0.00 \| r5.48 | 0.00±0.00 \| r3.97 | 0.00±0.00 \| r1.23 | **0.00±0.00 \| r2.37** | 0.00±0.00 \| r2.37 |
+| 4 | Bern 5%, RTT 50 ms | 1.56±0.84 \| r0.06 | 0.00±0.00 \| r5.49 | 0.00±0.00 \| r3.97 | 0.00±0.00 \| r1.28 | **0.00±0.00 \| r2.77** | 0.00±0.00 \| r2.77 |
+| 5 | GE 5% b=2, RTT 50 ms | 2.78±3.29 \| r0.05 | 0.25±0.51 \| r5.67 | 0.03±0.06 \| r4.05 | 0.00±0.00 \| r1.27 | **1.19±2.43 \| r3.29** | 1.19±2.43 \| r3.27 |
+| 6 | GE 5% b=4, RTT 50 ms | 11.14±9.33 \| r0.10 | 1.54±2.83 \| r5.73 | 1.34±2.51 \| r3.99 | 0.53±0.45 \| r1.25 | **0.11±0.21 \| r3.27** | 0.11±0.21 \| r3.13 |
+| 7 | GE 5% b=8, RTT 50 ms | 25.82±15.07 \| r0.25 | 5.14±6.08 \| r6.37 | 4.31±4.42 \| r4.65 | 1.72±1.76 \| r1.49 | **1.24±0.91 \| r2.65** | 1.04±0.76 \| r2.64 |
+| 8 | GE 5% b=4, RTT 20 ms | 10.17±9.85 \| r0.10 | 0.84±1.46 \| r3.12 | 0.55±0.97 \| r2.91 | 0.85±0.92 \| r1.07 | **0.08±0.16 \| r1.91** | 0.08±0.16 \| r1.89 |
+| 9 | GE 5% b=4, RTT 100 ms | 4.61±5.23 \| r0.10 | 2.33±4.18 \| r8.80 | 3.69±3.50 \| r3.99 | 3.33±2.77 \| r1.20 | **1.33±1.98 \| r4.06** | 1.32±1.97 \| r3.26 |
+| 10 | GE 5% b=4, RTT 200 ms | 10.28±5.04 \| r0.19 | 3.10±5.08 \| r8.94 | 12.03±5.39 \| r3.99 | 16.46±4.94 \| r1.13 | **5.92±3.99 \| r3.96** | 6.13±3.98 \| r3.15 |
+| 11 | GE 5% b=4, 1 Mbps | 11.05±9.35 \| r0.09 | 1.55±2.84 \| r5.82 | 1.35±2.53 \| r3.99 | 0.59±0.45 \| r1.23 | **0.12±0.22 \| r3.35** | 0.12±0.21 \| r3.20 |
 
-In **raw mode**, `full_k10` separates cleanly below `tcp` (non-overlapping 95% CIs) on Conditions **4** (`0.00%` vs `2.33±1.09%`), **6** (`0.11±0.21%` vs `2.37±1.91%`), and **11** (`0.12±0.22%` vs `2.31±1.90%`), while showing **no clear difference** in stall ratio versus `tcp` on `#5, #7–#10` or versus `eloquent`/`fixed4` across `#1–#11` (overlapping 95% CIs). Redundancy is cut with non-overlapping CIs versus `eloquent` across every condition (`r=0.00` vs `5.46` clean; `r=3.27` vs `5.73` on `#6`; `r=3.96` vs `8.94` on `#10`).
+In **raw mode**, `full_k10` separates cleanly below simulated `TCP CUBIC` (non-overlapping 95% CIs) on 6 conditions: **#3** (`0.00%` vs `0.62±0.39%`), **#4** (`0.00%` vs `1.56±0.84%`), **#6** (`0.11±0.21%` vs `11.14±9.33%`), **#7** (`1.24±0.91%` vs `25.82±15.07%`), **#8** (`0.08±0.16%` vs `10.17±9.85%`), and **#11** (`0.12±0.22%` vs `11.05±9.35%`). On `#5, #9, #10` vs TCP and across `#1–#11` vs `eloquent`/`fixed4`, stall CIs overlap (*no clear difference* in stall ratio), while redundancy is cut with non-overlapping CIs versus `eloquent` across every condition (`r=0.00` vs `5.46` clean; `r=3.27` vs `5.73` on `#6`; `r=3.96` vs `8.94` on `#10`).
 
 #### B. Shared-Paced Mode (Identical `0.8×` Pacer + `50 ms` Pre-Buffer Applied to Every Protocol)
 
-| Cond | Description | TCP (model, paced) | Eloquent (paced) | Fixed k=4 (paced) | Dup 2× (paced) | Full `k_max=10` (paced) | Full `k_max=6` (paced) |
+| Cond | Description | TCP CUBIC (sim, paced) | Eloquent (paced) | Fixed k=4 (paced) | Dup 2× (paced) | Full `k_max=10` (paced) | Full `k_max=6` (paced) |
 |---:|---|---|---|---|---|---|---|
 | 1 | Clean, RTT 50 ms | 0.00±0.00 \| r0.00 | 0.00±0.00 \| r5.46 | 0.00±0.00 \| r3.97 | 0.00±0.00 \| r1.00 | **0.00±0.00 \| r0.00** | 0.00±0.00 \| r0.00 |
 | 2 | Bern 1%, RTT 50 ms | 0.00±0.00 \| r0.01 | 0.00±0.00 \| r5.47 | 0.00±0.00 \| r3.97 | 0.00±0.00 \| r1.06 | **0.00±0.00 \| r0.93** | 0.00±0.00 \| r0.93 |
-| 3 | Bern 3%, RTT 50 ms | 0.16±0.33 \| r0.04 | 0.00±0.00 \| r5.48 | 0.00±0.00 \| r3.97 | 0.00±0.00 \| r1.23 | **0.00±0.00 \| r1.60** | 0.00±0.00 \| r1.60 |
-| 4 | Bern 5%, RTT 50 ms | 0.20±0.34 \| r0.07 | 0.00±0.00 \| r5.49 | 0.00±0.00 \| r3.97 | 0.00±0.00 \| r1.28 | **0.00±0.00 \| r1.92** | 0.00±0.00 \| r1.92 |
-| 5 | GE 5% b=2, RTT 50 ms | 0.02±0.05 \| r0.06 | 0.00±0.00 \| r5.62 | 0.00±0.00 \| r3.97 | 0.00±0.00 \| r1.26 | **0.00±0.00 \| r2.32** | 0.00±0.00 \| r2.29 |
-| 6 | GE 5% b=4, RTT 50 ms | 0.13±0.26 \| r0.08 | 0.90±1.84 \| r5.73 | 0.70±1.44 \| r3.99 | 0.00±0.00 \| r1.23 | **0.00±0.00 \| r2.51** | 0.00±0.00 \| r2.43 |
-| 7 | GE 5% b=8, RTT 50 ms | 0.41±0.57 \| r0.11 | 3.34±5.43 \| r5.88 | 2.25±3.10 \| r4.01 | 0.13±0.27 \| r1.18 | **0.45±0.84 \| r1.95** | 0.05±0.09 \| r1.84 |
-| 8 | GE 5% b=4, RTT 20 ms | 0.05±0.10 \| r0.07 | 0.06±0.12 \| r3.12 | 0.00±0.00 \| r2.83 | 0.00±0.00 \| r1.07 | **0.00±0.00 \| r1.69** | 0.00±0.00 \| r1.68 |
-| 9 | GE 5% b=4, RTT 100 ms | 0.00±0.00 \| r0.11 | 1.73±3.55 \| r8.80 | 1.41±2.64 \| r3.99 | 1.15±1.82 \| r1.19 | **0.37±0.76 \| r2.79** | 0.37±0.76 \| r2.45 |
-| 10 | GE 5% b=4, RTT 200 ms | 0.07±0.11 \| r0.44 | 2.28±4.67 \| r8.86 | 4.10±4.55 \| r3.99 | 5.83±4.21 \| r1.13 | **1.81±3.41 \| r2.67** | 1.81±3.41 \| r2.39 |
-| 11 | GE 5% b=4, 1 Mbps | 0.13±0.26 \| r0.08 | 0.91±1.86 \| r5.82 | 0.72±1.47 \| r3.99 | 0.00±0.00 \| r1.23 | **0.00±0.00 \| r2.53** | 0.00±0.00 \| r2.45 |
+| 3 | Bern 3%, RTT 50 ms | 0.00±0.00 \| r0.03 | 0.00±0.00 \| r5.48 | 0.00±0.00 \| r3.97 | 0.00±0.00 \| r1.23 | **0.00±0.00 \| r1.60** | 0.00±0.00 \| r1.60 |
+| 4 | Bern 5%, RTT 50 ms | 0.05±0.08 \| r0.06 | 0.00±0.00 \| r5.49 | 0.00±0.00 \| r3.97 | 0.00±0.00 \| r1.28 | **0.00±0.00 \| r1.92** | 0.00±0.00 \| r1.92 |
+| 5 | GE 5% b=2, RTT 50 ms | 1.10±2.25 \| r0.05 | 0.00±0.00 \| r5.62 | 0.00±0.00 \| r3.97 | 0.00±0.00 \| r1.26 | **0.00±0.00 \| r2.32** | 0.00±0.00 \| r2.29 |
+| 6 | GE 5% b=4, RTT 50 ms | 8.24±7.77 \| r0.10 | 0.90±1.84 \| r5.73 | 0.70±1.44 \| r3.99 | 0.00±0.00 \| r1.23 | **0.00±0.00 \| r2.51** | 0.00±0.00 \| r2.43 |
+| 7 | GE 5% b=8, RTT 50 ms | 20.62±13.10 \| r0.25 | 3.34±5.43 \| r5.88 | 2.25±3.10 \| r4.01 | 0.13±0.27 \| r1.18 | **0.45±0.84 \| r1.95** | 0.05±0.09 \| r1.84 |
+| 8 | GE 5% b=4, RTT 20 ms | 8.75±8.54 \| r0.10 | 0.06±0.12 \| r3.12 | 0.00±0.00 \| r2.83 | 0.00±0.00 \| r1.07 | **0.00±0.00 \| r1.69** | 0.00±0.00 \| r1.68 |
+| 9 | GE 5% b=4, RTT 100 ms | 2.78±4.12 \| r0.10 | 1.73±3.55 \| r8.80 | 1.41±2.64 \| r3.99 | 1.15±1.82 \| r1.19 | **0.37±0.76 \| r2.79** | 0.37±0.76 \| r2.45 |
+| 10 | GE 5% b=4, RTT 200 ms | 2.32±3.83 \| r0.19 | 2.28±4.67 \| r8.86 | 4.10±4.55 \| r3.99 | 5.83±4.21 \| r1.13 | **1.81±3.41 \| r2.67** | 1.81±3.41 \| r2.39 |
+| 11 | GE 5% b=4, 1 Mbps | 8.25±7.77 \| r0.09 | 0.91±1.86 \| r5.82 | 0.72±1.47 \| r3.99 | 0.00±0.00 \| r1.23 | **0.00±0.00 \| r2.53** | 0.00±0.00 \| r2.45 |
 
-**Honest simulator takeaway (`results/fig_phase3_comparison.png`):** Once the optimistic SACK+RTO TCP simulator also receives the identical `0.8×` playout pacer (`50 ms` pre-buffer), `TCP (paced)` stall ratios drop close to `full_k10 (paced)`, and **all 95% CIs on simulator paced stall ratio overlap across all 11 conditions (no clear difference in simulated paced stall ratio)**. However, `full_k10 (paced)` strongly reduces redundancy versus `eloquent` across every condition (non-overlapping CIs: `0.00` vs `5.46` clean; `2.51` vs `5.73` on `#6`; `1.95` vs `5.88` on `#7`; `2.67` vs `8.86` on `#10`) and, crucially, **real Linux kernel TCP CUBIC** behaves very differently under bursty loss (Section 5.6).
+**Simulator takeaway (`results/fig_phase3_comparison.png`):** Even when simulated `TCP CUBIC` receives the exact same `0.8×` playout pacer (`50 ms` pre-buffer), `full_k10 (paced)` cleanly separates below `TCP CUBIC (paced)` (non-overlapping 95% CIs) on **4 bursty-loss conditions**: **#6** (`0.00%` vs `8.24±7.77%`), **#7** (`0.45±0.84%` vs `20.62±13.10%`), **#8** (`0.00%` vs `8.75±8.54%`), and **#11** (`0.00%` vs `8.25±7.77%`). On `#1–#5, #9, #10` vs TCP and across all conditions vs `eloquent (paced)`, stall CIs overlap (*no clear difference* in stall ratio), while `full_k10 (paced)` cuts redundancy **2–3.5× vs `eloquent`** with non-overlapping CIs everywhere (`0.00` vs `5.46` clean; `2.51` vs `5.73` on `#6`; `1.95` vs `5.88` on `#7`; `2.67` vs `8.86` on `#10`).
 
 ### 5.2 Burst-Length Sweep (`results/fig_burst_sweep.png`)
-Holding average loss at 5% and RTT at 50 ms across `b ∈ {1 (Bern), 2, 4, 8}`, `eloquent (raw)` and `fixed4 (raw)` stall steeply at `b = 8` (`5.14±6.08%` and `4.31±4.42%`), while `full_k10 (paced)` stays at `0.00–0.45%` (`full_k6`: `0.00–0.05%`) with bounded redundancy (`1.92–2.51`).
+Holding average loss at 5% and RTT at 50 ms across `b ∈ {1 (Bern), 2, 4, 8}`, `TCP CUBIC (paced)` climbs from `0.05%` (`b=1`) to `20.62±13.10%` (`b=8`), and `eloquent (raw)` / `fixed4 (raw)` reach `5.14±6.08%` and `4.31±4.42%` at `b=8`, whereas `full_k10 (paced)` stays at `0.00–0.45%` (`full_k6`: `0.00–0.05%`) with bounded redundancy (`1.92–2.51`).
 
 ### 5.3 Ablation Study (`results/phase3_ablation.csv`, `results/fig_ablation.png`, `n = 30`)
 
@@ -123,8 +123,8 @@ Neither mechanism alone dominates: `redundancy_only` saves bandwidth but hits `5
 On Condition 7 (`GE 5%, b=8, RTT 50 ms, seed 1`, paced), `k(t)` rises immediately when packet drops occur (shown on the top drop strip), steps back down toward `0` as the playout buffer grows above `buf_high_ms = 400 ms` and the loss window clears, and jumps again on subsequent bursts while the buffer absorbs arrival gaps without underrunning.
 
 ### 5.5 Secondary Trace Lengths (`results/secondary_lengths_summary.csv`, `n = 10`, held-out `0..9`)
-- **Short traces (5 files):** on Condition 6 (`raw`), TCP stalls `9.88±22.36%` vs `full_k10` `0.00±0.00%` (`r=1.64` vs Eloquent `r=5.48`; wide TCP CI overlaps 0 -> no clear difference). In `paced` mode on `#6`, TCP still stalls `9.73±22.01%` vs `full_k10` `0.00±0.00%` (`r=1.79`).
-- **Long traces (6 files):** on Condition 7 (`raw`), TCP stalls `6.95±12.61%`, Eloquent `1.38±1.88%` (`r=6.17`) vs `full_k10` `0.59±0.51%` (`r=2.82`); in `paced` mode on `#7`, TCP stalls `4.59±10.39%` vs `full_k10` `0.00±0.00%` (`r=2.15` vs Eloquent `r=5.84`).
+- **Short traces (5 files):** on Conditions 6 and 7, both TCP CUBIC and `full_k10` show `0.00±0.00%` mid-stream stall (`full_k10` uses `r=1.64–1.79` vs Eloquent `r=5.48` on `#6`).
+- **Long traces (6 files):** on Condition 6 (`raw`), TCP CUBIC stalls `12.90±18.73%` vs `full_k10` `0.30±0.67%` (`r=3.59`), and in `paced` mode TCP CUBIC stalls `6.15±9.27%` vs `full_k10` `0.00±0.00%` (`r=2.47`); on Condition 7 (`raw`), TCP CUBIC stalls `25.97±25.67%` vs `full_k10` `0.59±0.51%` (`r=2.82`), and in `paced` mode TCP CUBIC stalls `15.05±20.63%` vs `full_k10` `0.00±0.00%` (`r=2.15` vs Eloquent `r=5.84`).
 
 ### 5.6 Real Linux `tc netem` Socket Validation (`results/linux_matrix_summary.csv`, `n = 10`, 100% Delivered)
 
@@ -153,8 +153,8 @@ Real Ubuntu Linux socket runs (`src/tcp_sse.py` with kernel CUBIC & BBR + `src/r
 | 11 | GE 5% b=4, 1 Mbps | 19.33±18.45 \| r0.02 | 2.26±3.68 \| r0.02 | 1.55±2.92 \| r7.16 | 5.82±6.89 \| r3.99 | **0.00±0.00 \| r2.34** |
 
 **Key Linux validation findings:**
-1. **Tight simulator-to-Linux UDP validation:** Measured redundancy matches the simulator closely across every condition (e.g., `#1`: Eloquent `5.46` real vs `5.46` sim, Full `0.00` vs `0.00`; `#6`: Eloquent `5.69` vs `5.73`, Full paced `2.11` vs `2.51`; `#10`: Eloquent `8.86` vs `8.86`, Full paced `2.48` vs `2.67`).
-2. **Real Linux TCP CUBIC stalls far worse than our cwnd-free simulator predicted—even with the shared pacer:** Under real kernel CUBIC congestion backoff + RTO under bursty loss, `full (paced)` achieves **`0.00±0.00%` stall on all 6 Linux conditions** and **cleanly separates below `tcp_cubic`** (non-overlapping 95% CIs) on `#6 raw` (`0.00%` vs `26.17±21.01%`), `#7 raw` (`0.87±1.96%` vs `33.18±28.62%`), `#7 paced` (`0.00%` vs `16.52±15.06%`), and `#11 paced` (`0.00%` vs `19.33±18.45%`). On `#6 paced` (`0.00%` vs `14.60±15.65%`), the CUBIC CI crosses zero so we report **no clear difference** at `n=10` despite the large mean gap.
+1. **Tight simulator-to-Linux validation (both UDP redundancy and TCP CUBIC stalls):** Measured UDP redundancy matches the simulator closely across every condition (e.g., `#1`: Eloquent `5.46` real vs `5.46` sim, Full `0.00` vs `0.00`; `#6`: Eloquent `5.69` vs `5.73`, Full paced `2.11` vs `2.51`; `#10`: Eloquent `8.86` vs `8.86`, Full paced `2.48` vs `2.67`). Likewise, our RFC 8312 TCP CUBIC simulator closely tracks real Linux kernel TCP CUBIC stalls across all 6 conditions (every simulator TCP 95% CI overlaps the real Linux TCP CUBIC 95% CI—e.g., `#7 paced`: `20.62±13.10%` sim vs `16.52±15.06%` real Linux; `#6 paced`: `8.24±7.77%` sim vs `14.60±15.65%` real Linux).
+2. **Real Linux TCP CUBIC stalls heavily under bursty loss—even with the shared pacer:** `full (paced)` achieves **`0.00±0.00%` stall on all 6 Linux conditions** and **cleanly separates below `tcp_cubic`** (non-overlapping 95% CIs) on `#6 raw` (`0.00%` vs `26.17±21.01%`), `#7 raw` (`0.87±1.96%` vs `33.18±28.62%`), `#7 paced` (`0.00%` vs `16.52±15.06%`), and `#11 paced` (`0.00%` vs `19.33±18.45%`). On `#6 paced` (`0.00%` vs `14.60±15.65%`), the Linux `n=10` CI touches zero (*no clear difference* on Linux alone, though clearly separated in the `n=30` simulator: `0.00%` vs `8.24±7.77%`).
 3. **Real Linux TCP BBR & Eloquent comparisons:** `tcp_bbr` avoids CUBIC's severe burst backoffs (`#6 raw`: `0.13±0.28%`, `#7 paced`: `1.58±2.43%`, `#11 paced`: `2.26±3.68%` with high TTFT `899 ms` vs Full `131 ms`), with overlapping stall CIs vs `full` across all 6 conditions (**no clear difference** in stall ratio vs `tcp_bbr`). On `#10 raw`, `eloquent (raw)` (`0.98±1.02%`, `r=8.86`) separates below `full (raw)` (`4.27±2.27%`, `r=3.44`)—confirming that without pacing, reducing `k` leaves high-RTT bursts exposed—whereas `full (paced)` drops to **`0.00±0.00%`** at **3.6× lower redundancy** (`r=2.48` vs `8.86`).
 4. **Wireshark / `tshark` packet verification (Condition 6, `llama3.2-1b_medium_0.json`):** `results/capture_tcp.pcap` captured a real TCP CUBIC + SSE session stalling **`21.97%`** (`jitter=59.0 ms`, `85.0 B/tok`) with **2 TCP retransmission frames** (`Seq=1224`, `Seq=1326`); `results/capture_full.pcap` captured Full Adaptive UDP stalling **`0.00%`** (`underrun=0.00%`, `ttft=93.7 ms`, `r=1.90`, `68.2 B/tok`, `qoe_paced=0.978`) across **431 UDP frames** (43-byte periodic `FEEDBACK` + variable-length `DATA`).
 
@@ -174,8 +174,8 @@ Real Ubuntu Linux socket runs (`src/tcp_sse.py` with kernel CUBIC & BBR + `src/r
 
 ## 7. Limitations
 
-1. **Simulated TCP vs real kernel TCP:** `src/sim.py::run_tcp` models SACK + RFC 6298 RTO without congestion window (`cwnd`) dynamics, CUBIC/BBR, or TLP/RACK. As our Linux `tc netem` runs proved, real Linux TCP CUBIC stalls substantially more than the cwnd-free simulator under bursty loss, while real TCP BBR stalls much less than CUBIC.
-2. **Shared-pacer parity:** When both TCP and UDP use the same `0.8×` (`50 ms` pre-buffer) pacer in simulation, their 95% CIs on stall ratio overlap across all 11 conditions (**no clear difference** in simulator paced mode). On real Linux sockets, `full (paced)` cleanly beats `tcp_cubic (paced)` on `#7` and `#11`, while overlapping `tcp_bbr (paced)` and `eloquent (paced)` (**no clear difference** in stall ratio vs BBR/Eloquent, with major redundancy savings vs Eloquent).
+1. **Simulated TCP vs real kernel TCP:** `src/sim.py::run_tcp` models RFC 8312 CUBIC (`IW10` byte-based `cwnd`, `0.7×` backoff, SACK recovery, `cwnd = 1 MSS` RTO collapse, `tcp_collapse_retrans`), closely tracking real Linux TCP CUBIC, but omits Linux TLP/RACK and BBR pacing; real kernel CUBIC and BBR numbers come from `experiments/run_matrix.py` on Ubuntu Linux.
+2. **Where CIs still overlap:** Across simulator and Linux runs, `full (paced)` overlaps `eloquent (paced)` and real Linux `tcp_bbr (paced)` on stall ratio (**no clear difference** in stall ratio vs BBR/Eloquent, with 2–3.6× redundancy savings vs Eloquent and lower 1 Mbps TTFT vs BBR). On `#1–#5, #9, #10` in paced mode, `full` and `TCP CUBIC` also overlap (*no clear difference* in stall ratio).
 3. **Re-implemented Eloquent:** Built from the paper description (up to 10 tokens/pkt, earliest unacked first), not the authors' original implementation.
 4. **Trace scale & missing file:** Small local models (`1b`/`1.5b`) emit ~87–99 tok/s; `qwen2.5-1.5b_short_0.json` was excluded due to cold-start latency.
 5. **Pacing latency tradeoff:** Pacing at `0.8 × trace_rate` adds `+50 ms` TTFT (`107.4 ms` vs `57.4 ms` clean in sim; `111 ms` vs `60 ms` on Linux) and extends time-to-last-token (`TTLT` `4.16 s` vs `3.30 s` on clean `#1`), reducing raw-timeline QoE (`~0.79–0.82`) while keeping paced QoE high (`0.93–0.98`).

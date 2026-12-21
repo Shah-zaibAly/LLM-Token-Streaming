@@ -851,11 +851,18 @@
     for (let i = 1; i < endLabels.length; i++) {
       if (endLabels[i].y - endLabels[i - 1].y < 14) endLabels[i].y = endLabels[i - 1].y + 14;
     }
+    const maxY = mt + ph - 4;
+    if (endLabels.length && endLabels[endLabels.length - 1].y > maxY) {
+      endLabels[endLabels.length - 1].y = maxY;
+      for (let i = endLabels.length - 2; i >= 0; i--) {
+        if (endLabels[i + 1].y - endLabels[i].y < 14) endLabels[i].y = endLabels[i + 1].y - 14;
+      }
+    }
     ctx.textAlign = "left";
     endLabels.forEach((lbl) => {
       ctx.fillStyle = lbl.color;
       ctx.font = lbl.p === "full_k10" ? "bold 11px 'Cascadia Mono', Consolas, monospace" : "11px 'Cascadia Mono', Consolas, monospace";
-      ctx.fillText(lbl.label, ml + pw + 8, Math.min(mt + ph, lbl.y + 4));
+      ctx.fillText(lbl.label, ml + pw + 8, Math.max(mt + 10, Math.min(mt + ph, lbl.y + 4)));
     });
     ctx.strokeStyle = PALETTE.border;
     ctx.strokeRect(ml, mt, pw, ph);

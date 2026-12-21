@@ -51,7 +51,7 @@
           </label>
           <label class="ctrl-field ctrl-sm">
             <span class="field-label">Seed</span>
-            <input id="live-seed" type="number" value="1" min="0" max="99999">
+            <input id="live-seed" type="number" value="27" min="0" max="99999">
           </label>
           <label class="ctrl-field ctrl-md">
             <span class="field-label">Display mode (all 3)</span>
@@ -108,8 +108,8 @@
         <article class="sheet-col" id="card-tcp">
           <div class="sheet-head">
             <div>
-              <h2>TCP + SSE <span class="sub-tag">model</span></h2>
-              <p class="sheet-desc">Ordered byte stream; head-of-line blocking</p>
+              <h2>TCP + SSE <span class="sub-tag">CUBIC</span></h2>
+              <p class="sheet-desc">Ordered byte stream; cwnd collapse &amp; RTO backoff</p>
             </div>
             <span class="status-label" id="status-tcp">Idle</span>
           </div>

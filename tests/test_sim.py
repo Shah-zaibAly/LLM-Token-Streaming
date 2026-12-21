@@ -65,6 +65,17 @@ class TestSim(unittest.TestCase):
         r = S.make_protocol("tcp")(trace(), c, 1)
         self.assertEqual(r.extra["retx_packets"], 0)
         self.assertAlmostEqual(r.metrics()["redundancy"], 0.0)
+        self.assertEqual(r.extra["tcp_rto_events"], 0)
+        self.assertGreaterEqual(r.extra["tcp_cwnd_min"], 10.0)
+
+    def test_tcp_cubic_cwnd_collapse_and_rto_under_bursty_loss(self):
+        c = N.condition_by_id(7)  # GE 5% burst 8
+        tr = trace(300, rate=80.0, seed=1)
+        r = S.run_tcp(tr, c, seed=2)
+        self.assertEqual(r.metrics()["delivered_fraction"], 1.0)
+        self.assertGreater(r.extra["tcp_rto_events"], 0)
+        self.assertEqual(r.extra["tcp_cwnd_min"], 1.0)
+        self.assertGreater(r.metrics()["stall_ratio"], 0.0)
 
 
 # ---- adaptive policy (stage 1)

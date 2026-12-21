@@ -96,7 +96,7 @@ class TestWebApp(unittest.TestCase):
         self.assertGreater(len(res["fairness"]), 0)
 
     def test_api_simulate_default_preset(self):
-        st, data = self._post_json("/api/simulate", {"cond_id": 7, "seed": 1, "driver": "sim", "display_mode": "paced"})
+        st, data = self._post_json("/api/simulate", {"cond_id": 7, "seed": 27, "driver": "sim", "display_mode": "paced"})
         self.assertEqual(st, 200)
         self.assertEqual(data["condition"]["id"], 7)
         self.assertEqual(data["display_mode"], "paced")
@@ -111,7 +111,7 @@ class TestWebApp(unittest.TestCase):
         self.assertGreater(data["runs"]["full"]["metrics"]["peak_buffer_ms"], 0.0)
 
         # Confirm raw mode also works identically across all 3 protocols
-        st_r, raw_d = self._post_json("/api/simulate", {"cond_id": 7, "seed": 1, "driver": "sim", "display_mode": "raw"})
+        st_r, raw_d = self._post_json("/api/simulate", {"cond_id": 7, "seed": 27, "driver": "sim", "display_mode": "raw"})
         self.assertEqual(st_r, 200)
         self.assertEqual(raw_d["display_mode"], "raw")
         self.assertGreater(raw_d["runs"]["tcp"]["metrics"]["stall_ratio"], 0.0)

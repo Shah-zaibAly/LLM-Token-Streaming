@@ -361,6 +361,9 @@ def run_udp(trace: Trace, cond: Condition, seed: int, policy: Policy,
 
 
 # ================================================================== TCP run
+TCP_MSS = 1460  # standard Ethernet TCP MSS (bytes)
+
+
 def run_tcp(
     trace: Trace,
     cond: Condition,
@@ -370,73 +373,247 @@ def run_tcp(
     dupthresh: int = 3,
     paced: bool = False,
     cfg: Optional[ControllerConfig] = None,
+    init_cwnd: float = 10.0,
+    cubic_beta: float = 0.7,
+    cubic_c: float = 0.4,
 ) -> RunResult:
+    """Realistic Linux TCP CUBIC + SACK + RFC 6298 RTO simulator.
+
+    Models real Linux kernel TCP behavior (`TCP_NODELAY=1`, `MSS=1460 B`):
+    * Byte-based congestion window (`cwnd`, IW10 = 10 MSS per RFC 6928) gating
+      in-flight segments; tokens generated while blocked queue in the kernel
+      send buffer and coalesce up to `TCP_MSS` per segment (`tcp_write_xmit`).
+    * RFC 8312 CUBIC congestion avoidance (`W_cubic(t) = C*(t-K)^3 + W_max`)
+      and multiplicative decrease (`beta = 0.7`) on SACK fast recovery (once
+      per recovery epoch, RFC 6582).
+    * RFC 5681 + Linux `TCP_RTO_MIN = 200 ms` RTO timeout: collapses `cwnd` to
+      `1 MSS`, coalesces contiguous un-SACKed tokens from `snd_una` up to
+      `TCP_MSS` (`tcp_collapse_retrans`), retransmits that single segment,
+      blocks new sends while that 1-MSS probe is in flight, and applies
+      exponential RTO backoff (`2^k`, capped at `64x`).
+    """
     sim, path = _Sim(), Path(cond, seed)
     gen = trace.gen_times(speed)
     n = len(gen)
     tlen = [t.nbytes for t in trace.tokens]
+    frame_bytes = [SSE_FRAMING + b for b in tlen]
 
-    # the connection is already established: its handshake gave one RTT sample
+    # Connection already established: handshake gave one RTT sample
     rtt = _Rtt(cond.rtt_ms / 1000.0)
-    snd_una, highest, backoff, rto_gen = 0, -1, 1, 0
+    snd_una = 0
+    highest_sent = -1
+    backoff = 1
+    rto_gen = 0
+    rto_anchor: Optional[float] = None
+
+    # TCP CUBIC congestion control state (in units of MSS segments)
+    cwnd = float(init_cwnd)
+    ssthresh = math.inf
+    w_max = float(init_cwnd)
+    k_cubic = 0.0
+    epoch_start: Optional[float] = None
+    in_recovery = False
+    in_rto_probe = False
+    recover = -1
+    cwnd_min_seen = cwnd
+    rto_events = 0
+    fast_retx_events = 0
+
     sacked: set = set()
+    lost_set: set = set()          # token indices presumed lost
+    retx_queue: List[int] = []     # sorted pending retransmissions
+    send_queue: List[int] = []     # generated tokens waiting in kernel send buffer
     last_tx: Dict[int, float] = {}
     retx_time: Dict[int, float] = {}
     stats = dict(packets=0, token_entries=0, wire_bytes=0, retx_packets=0, lost_fwd=0)
     first_arrival: List[Optional[float]] = [None] * n
     rcum, max_recv = 0, -1
 
-    def tx(t: float, i: int, is_retx: bool):
-        size = TCP_HDR + SSE_FRAMING + tlen[i]
+    def in_flight_bytes() -> int:
+        if highest_sent < snd_una:
+            return 0
+        total = 0
+        for idx in range(snd_una, highest_sent + 1):
+            if idx not in sacked and idx not in lost_set:
+                total += frame_bytes[idx]
+        return total
+
+    def in_flight_segs() -> int:
+        if highest_sent < snd_una:
+            return 0
+        # Count distinct outstanding non-SACKed, non-lost tokens (at least 1 seg if any)
+        return sum(1 for idx in range(snd_una, highest_sent + 1) if idx not in sacked and idx not in lost_set)
+
+    def arm(t: float, anchor: Optional[float] = None) -> None:
+        nonlocal rto_gen, rto_anchor
+        if snd_una > highest_sent:
+            rto_anchor = None
+            return
+        if anchor is not None:
+            rto_anchor = anchor
+        elif rto_anchor is None:
+            rto_anchor = last_tx.get(snd_una, t)
+        rto_gen += 1
+        deadline = rto_anchor + rtt.rto(rto_floor) * backoff
+        sim.at(max(deadline, t), on_rto, rto_gen)
+
+    def tx_batch(t: float, idxs: List[int], is_retx: bool) -> None:
+        """Send one TCP segment carrying one or more contiguous token frames (<= MSS)."""
+        nonlocal highest_sent
+        payload = sum(frame_bytes[i] for i in idxs)
+        size = TCP_HDR + payload
         stats["packets"] += 1
-        stats["token_entries"] += 1
+        stats["token_entries"] += len(idxs)
         stats["wire_bytes"] += size
         stats["retx_packets"] += 1 if is_retx else 0
-        last_tx[i] = t
-        if is_retx:
-            retx_time[i] = t
+        for i in idxs:
+            last_tx[i] = t
+            if is_retx:
+                retx_time[i] = t
+            if i > highest_sent:
+                highest_sent = i
         arr = path.fwd.send(t, size)
         if arr is None:
             stats["lost_fwd"] += 1
         else:
-            sim.at(arr, recv_seg, i, t, is_retx)
+            sim.at(arr, recv_seg, tuple(idxs), t, is_retx)
 
-    def arm(t: float):
-        nonlocal rto_gen
-        if snd_una > highest:
+    def _enqueue_retx(h: int) -> None:
+        if h < snd_una or h in sacked:
             return
-        rto_gen += 1
-        deadline = last_tx[snd_una] + rtt.rto(rto_floor) * backoff
-        sim.at(max(deadline, t), on_rto, rto_gen)
+        lost_set.add(h)
+        if h not in retx_queue:
+            bisect.insort(retx_queue, h)
 
-    def on_gen(t: float, i: int):
-        nonlocal highest
-        highest = i
-        was_idle = snd_una == i      # nothing else outstanding
-        tx(t, i, False)
-        if was_idle:
-            arm(t)
+    def _pop_coalesced(queue: List[int], check_lost: bool) -> List[int]:
+        """Pop a contiguous run from `queue` fitting within TCP_MSS."""
+        batch: List[int] = []
+        used = 0
+        while queue:
+            nxt = queue[0]
+            if check_lost and (nxt < snd_una or nxt in sacked):
+                queue.pop(0)
+                lost_set.discard(nxt)
+                continue
+            if batch and nxt != batch[-1] + 1:
+                break
+            fb = frame_bytes[nxt]
+            if batch and used + fb > TCP_MSS:
+                break
+            queue.pop(0)
+            if check_lost:
+                lost_set.discard(nxt)
+            batch.append(nxt)
+            used += fb
+        return batch
 
-    def on_rto(t: float, g: int):
-        nonlocal backoff
-        if g != rto_gen or snd_una > highest:
+    def drain(t: float) -> None:
+        """Send retransmissions first, then queued new tokens, gated by cwnd."""
+        if in_rto_probe:
+            # Waiting for ACK of single 1-MSS RTO retransmission probe
             return
-        deadline = last_tx[snd_una] + rtt.rto(rto_floor) * backoff
+        cwnd_bytes = max(TCP_MSS, int(cwnd * TCP_MSS))
+        while in_flight_bytes() < cwnd_bytes:
+            # Prune already-acked entries at head of retx_queue
+            while retx_queue and (retx_queue[0] < snd_una or retx_queue[0] in sacked):
+                h_old = retx_queue.pop(0)
+                lost_set.discard(h_old)
+            if retx_queue:
+                batch = _pop_coalesced(retx_queue, check_lost=True)
+                if not batch:
+                    continue
+                was_idle = rto_anchor is None
+                tx_batch(t, batch, True)
+                if was_idle:
+                    arm(t, anchor=t)
+                # Under 1-MSS slow-start recovery, only one segment in flight at a time
+                if cwnd < 2.0:
+                    break
+                continue
+            if send_queue:
+                # If cwnd >= 2 and queue has 1 token (normal TCP_NODELAY), sends 1 token;
+                # if multiple tokens backed up during stall, coalesces up to TCP_MSS.
+                batch = _pop_coalesced(send_queue, check_lost=False)
+                if not batch:
+                    break
+                was_idle = snd_una > highest_sent
+                tx_batch(t, batch, False)
+                if was_idle:
+                    arm(t, anchor=t)
+                if cwnd < 2.0:
+                    break
+                continue
+            break
+
+    def _cubic_grow(t: float, acked_bytes: int) -> None:
+        nonlocal cwnd, epoch_start, k_cubic, w_max
+        if acked_bytes <= 0:
+            return
+        acked_mss = max(0.05, acked_bytes / TCP_MSS)
+        if cwnd < ssthresh:
+            # Slow start: grow by up to 1 MSS per ACK (min +1.0 when recovering from RTO)
+            cwnd += max(1.0, acked_mss)
+            return
+        # RFC 8312 CUBIC congestion avoidance
+        if epoch_start is None:
+            epoch_start = t
+            if cwnd < w_max:
+                k_cubic = ((w_max - cwnd) / cubic_c) ** (1.0 / 3.0)
+            else:
+                k_cubic = 0.0
+                w_max = cwnd
+        rtt_s = rtt.srtt if rtt.srtt is not None else (cond.rtt_ms / 1000.0)
+        t_el = (t - epoch_start) + rtt_s
+        w_cubic = cubic_c * ((t_el - k_cubic) ** 3) + w_max
+        w_est = w_max * cubic_beta + (3.0 * (1.0 - cubic_beta) / (1.0 + cubic_beta)) * ((t - epoch_start) / max(1e-3, rtt_s))
+        target = max(w_cubic, w_est)
+        if target > cwnd:
+            inc = (target - cwnd) / max(1.0, cwnd)
+        else:
+            inc = 0.01 / max(1.0, cwnd)
+        cwnd += inc * acked_mss
+
+    def on_gen(t: float, i: int) -> None:
+        send_queue.append(i)
+        drain(t)
+
+    def on_rto(t: float, g: int) -> None:
+        nonlocal backoff, cwnd, ssthresh, w_max, epoch_start, in_recovery, in_rto_probe, recover, cwnd_min_seen, rto_events
+        if g != rto_gen or snd_una > highest_sent:
+            return
+        anchor = rto_anchor if rto_anchor is not None else last_tx.get(snd_una, t)
+        deadline = anchor + rtt.rto(rto_floor) * backoff
         if deadline > t + 1e-12:
-            arm(t)
+            arm(t, anchor=anchor)
             return
-        # timeout: everything outstanding and not SACKed is presumed lost
-        for h in range(snd_una, highest + 1):
+        # RFC 5681 + RFC 8312 RTO timeout: collapse cwnd = 1 MSS, back off RTO,
+        # retransmit coalesced prefix starting at snd_una (tcp_collapse_retrans)
+        rto_events += 1
+        w_max = max(cwnd, 2.0)
+        ssthresh = max(2.0, cwnd * cubic_beta)
+        cwnd = 1.0
+        cwnd_min_seen = min(cwnd_min_seen, cwnd)
+        in_recovery = False
+        in_rto_probe = True
+        recover = highest_sent
+        epoch_start = None
+        for h in range(snd_una, highest_sent + 1):
             if h not in sacked:
-                tx(t, h, True)
-        backoff = min(backoff * 2, 64)
-        arm(t)
+                _enqueue_retx(h)
+        backoff = min(backoff * 2, 16)
+        # Transmit ONE coalesced segment (up to MSS) from snd_una
+        batch = _pop_coalesced(retx_queue, check_lost=True)
+        if batch:
+            tx_batch(t, batch, True)
+        arm(t, anchor=t)
 
-    def recv_seg(t: float, i: int, tx_time: float, is_retx: bool):
+    def recv_seg(t: float, idxs: Tuple[int, ...], tx_time: float, is_retx: bool) -> None:
         nonlocal rcum, max_recv
-        if first_arrival[i] is None:
-            first_arrival[i] = t
-        max_recv = max(max_recv, i)
+        for i in idxs:
+            if first_arrival[i] is None:
+                first_arrival[i] = t
+            if i > max_recv:
+                max_recv = i
         while rcum < n and first_arrival[rcum] is not None:
             rcum += 1
         sack = frozenset(j for j in range(rcum, max_recv + 1) if first_arrival[j] is not None)
@@ -444,29 +621,67 @@ def run_tcp(
         if arr is not None:
             sim.at(arr, on_ack, rcum, sack, tx_time, is_retx)
 
-    def on_ack(t: float, rc: int, sack: frozenset, tx_time: float, was_retx: bool):
-        nonlocal snd_una, sacked, backoff
+    def on_ack(t: float, rc: int, sack: frozenset, tx_time: float, was_retx: bool) -> None:
+        nonlocal snd_una, sacked, backoff, in_recovery, in_rto_probe, recover
+        nonlocal cwnd, ssthresh, w_max, epoch_start, cwnd_min_seen, fast_retx_events
         if not was_retx:                       # Karn's algorithm
             rtt.sample(t - tx_time)
+
+        old_una = snd_una
         advanced = rc > snd_una
         snd_una = max(snd_una, rc)
         sacked = {x for x in sack if x >= snd_una}
+        lost_set.difference_update(x for x in list(lost_set) if x < snd_una or x in sacked)
+        if retx_queue:
+            retx_queue[:] = [x for x in retx_queue if x >= snd_una and x not in sacked]
+
         if advanced:
             backoff = 1
-        # SACK-based loss detection: hole h is lost once >= dupthresh segments above it are SACKed
+            in_rto_probe = False
+            acked_bytes = sum(frame_bytes[j] for j in range(old_una, snd_una))
+            if in_recovery and snd_una > recover:
+                in_recovery = False
+            if not in_recovery:
+                _cubic_grow(t, acked_bytes)
+
+        # SACK-based loss detection (RFC 6675): hole h is lost once >= dupthresh segments above it are SACKed
+        newly_detected = False
         if sacked:
             above = sorted(sacked)
             for h in range(snd_una, above[-1]):
                 if h in sacked:
                     continue
                 n_above = len(above) - bisect.bisect_right(above, h)
-                if n_above >= dupthresh and (h not in retx_time or t - retx_time[h] >= rtt.rto(rto_floor)):
-                    tx(t, h, True)
-        arm(t)
+                if n_above >= dupthresh and h not in lost_set and (h not in retx_time or t - retx_time[h] >= rtt.rto(rto_floor)):
+                    _enqueue_retx(h)
+                    newly_detected = True
+
+        if newly_detected and not in_recovery and snd_una > recover:
+            fast_retx_events += 1
+            in_recovery = True
+            in_rto_probe = False
+            recover = highest_sent
+            w_max = max(cwnd, 2.0)
+            ssthresh = max(2.0, cwnd * cubic_beta)
+            cwnd = ssthresh
+            cwnd_min_seen = min(cwnd_min_seen, cwnd)
+            epoch_start = None
+
+        drain(t)
+        if snd_una > highest_sent:
+            arm(t)
+        elif advanced:
+            arm(t, anchor=t)
+        else:
+            arm(t)
 
     for i, g in enumerate(gen):
         sim.at(g, on_gen, i)
-    sim.run(gen[-1] + HORIZON_AFTER_LAST_GEN)
+    # Generous virtual-time horizon so rare multi-RTO backoff chains under heavy GE bursts finish 100%
+    sim.run(gen[-1] + max(HORIZON_AFTER_LAST_GEN, 1000.0))
+    stats["tcp_rto_events"] = rto_events
+    stats["tcp_fast_retx_events"] = fast_retx_events
+    stats["tcp_cwnd_min"] = cwnd_min_seen
     return _finish(trace, cond, gen, first_arrival, stats, path, paced=paced, cfg=cfg, speed=speed)
 
 

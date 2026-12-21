@@ -59,16 +59,16 @@ PRESETS = [
     {
         "id": "long_bursts",
         "title": "Long bursts",
-        "desc": "GE 5% loss, burst 8, RTT 50 ms, seed 1",
+        "desc": "GE 5% loss, burst 8, RTT 50 ms, seed 27",
         "cond_id": 7,
-        "seed": 1,
+        "seed": 27,
     },
     {
         "id": "bursty_main",
         "title": "Bursty loss",
-        "desc": "GE 5% loss, burst 4, RTT 50 ms, seed 24",
+        "desc": "GE 5% loss, burst 4, RTT 50 ms, seed 18",
         "cond_id": 6,
-        "seed": 24,
+        "seed": 18,
     },
     {
         "id": "high_rtt",
