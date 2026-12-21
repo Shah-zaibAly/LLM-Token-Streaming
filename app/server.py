@@ -13,6 +13,7 @@ import csv
 import json
 import math
 import mimetypes
+import subprocess
 import sys
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -24,7 +25,8 @@ APP_DIR = Path(__file__).resolve().parent
 ROOT = APP_DIR.parent
 STATIC_DIR = APP_DIR / "static"
 RESULTS_DIR = ROOT / "results"
-CONFIG_PATH = ROOT / "configs" / "tuned_controller.json"
+SPEC_CONFIG_PATH = ROOT / "configs" / "spec_controller.json"
+TUNED_CONFIG_PATH = ROOT / "configs" / "tuned_controller.json"
 
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
@@ -32,37 +34,53 @@ if str(ROOT / "src") not in sys.path:
 import controller as C
 import metrics as M
 import netmodel as N
+import pacer
 import realrun
 import sim as S
 import tcp_sse
 import tokentrace as T
 
+IS_LINUX = sys.platform.startswith("linux")
+
+
+def _git_commit() -> str:
+    try:
+        out = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=str(ROOT),
+            stderr=subprocess.DEVNULL,
+        )
+        return out.decode("ascii").strip()
+    except Exception:
+        return "unknown"
+
+
 PRESETS = [
     {
-        "id": "burst8",
-        "label": "Burst-8 Stress (#7)",
-        "desc": "GE 5% loss, burst 8, RTT 50 ms — matches fig_k_over_time.png",
+        "id": "long_bursts",
+        "title": "Long bursts",
+        "desc": "GE 5% loss, burst 8, RTT 50 ms, seed 1",
         "cond_id": 7,
         "seed": 1,
     },
     {
-        "id": "main_ge4",
-        "label": "Main Condition (#6)",
-        "desc": "GE 5% loss, burst 4, RTT 50 ms — TCP stalls ~25%",
+        "id": "bursty_main",
+        "title": "Bursty loss",
+        "desc": "GE 5% loss, burst 4, RTT 50 ms, seed 24",
         "cond_id": 6,
         "seed": 24,
     },
     {
         "id": "high_rtt",
-        "label": "High RTT (#10)",
-        "desc": "GE 5% loss, burst 4, RTT 200 ms — TCP 5 freezes",
+        "title": "High latency",
+        "desc": "GE 5% loss, burst 4, RTT 200 ms, seed 10",
         "cond_id": 10,
         "seed": 10,
     },
     {
-        "id": "clean",
-        "label": "Clean Link (#1)",
-        "desc": "No loss, RTT 50 ms — Full uses r=0.00 vs Eloquent r≈5.7",
+        "id": "clean_link",
+        "title": "Clean network",
+        "desc": "No loss, RTT 50 ms, seed 0",
         "cond_id": 1,
         "seed": 0,
     },
@@ -70,7 +88,6 @@ PRESETS = [
 
 
 def _clean_json(obj: Any) -> Any:
-    """Recursively replace non-finite floats (inf/nan) with None for strict JSON."""
     if isinstance(obj, float):
         return obj if math.isfinite(obj) else None
     if isinstance(obj, dict):
@@ -117,7 +134,6 @@ def _load_trace_choice(trace_file: Optional[str], seed: int) -> tuple[T.Trace, s
         candidate = (tdir / safe_name).resolve()
         if candidate.is_relative_to(tdir.resolve()) and candidate.is_file():
             return T.load_trace(candidate), safe_name
-    # Default: match phase3_runs.csv selection (seed mod # medium traces)
     med_paths = []
     for p in sorted(tdir.glob("*.json")):
         tr = T.load_trace(p)
@@ -133,9 +149,15 @@ def _load_trace_choice(trace_file: Optional[str], seed: int) -> tuple[T.Trace, s
     return T.load_trace(p), p.name
 
 
+def _load_spec_config() -> C.ControllerConfig:
+    if SPEC_CONFIG_PATH.exists():
+        return C.ControllerConfig.from_json(SPEC_CONFIG_PATH)
+    return C.ControllerConfig()
+
+
 def _load_tuned_config() -> C.ControllerConfig:
-    if CONFIG_PATH.exists():
-        return C.ControllerConfig.from_json(CONFIG_PATH)
+    if TUNED_CONFIG_PATH.exists():
+        return C.ControllerConfig.from_json(TUNED_CONFIG_PATH)
     return C.ControllerConfig()
 
 
@@ -148,8 +170,7 @@ def _config_to_dict(cfg: C.ControllerConfig) -> Dict[str, Any]:
         "k_max": cfg.k_max,
         "max_tokens_per_pkt": cfg.max_tokens_per_pkt,
         "display_rate_ratio": cfg.display_rate_ratio,
-        "prebuf_min_ms": cfg.prebuf_min_ms,
-        "prebuf_max_ms": cfg.prebuf_max_ms,
+        "prebuf_ms": cfg.prebuf_ms,
         "feedback_interval_ms": cfg.feedback_interval_ms,
         "rate_limit_bps": cfg.rate_limit_bps,
         "bucket_burst_bytes": cfg.bucket_burst_bytes,
@@ -157,7 +178,6 @@ def _config_to_dict(cfg: C.ControllerConfig) -> Dict[str, Any]:
 
 
 def _stall_events(gen_t: List[float], display_t: List[float]) -> List[Dict[str, Any]]:
-    """Compute network-attributed stall windows matching metrics.py."""
     events: List[Dict[str, Any]] = []
     n = min(len(gen_t), len(display_t))
     for i in range(1, n):
@@ -248,7 +268,9 @@ def _build_condition(body: Dict[str, Any]) -> N.Condition:
 
 
 def _build_config(body: Dict[str, Any]) -> C.ControllerConfig:
-    cfg = _load_tuned_config()
+    cfg = _load_spec_config()
+    if body.get("k_max") is not None:
+        cfg.k_max = max(0, min(10, int(body["k_max"])))
     ov = body.get("config")
     if isinstance(ov, dict):
         if "loss_floor" in ov and ov["loss_floor"] is not None:
@@ -260,7 +282,9 @@ def _build_config(body: Dict[str, Any]) -> C.ControllerConfig:
         if "buf_high_ms" in ov and ov["buf_high_ms"] is not None:
             cfg.buf_high_ms = max(cfg.buf_low_ms, min(3000.0, float(ov["buf_high_ms"])))
         if "k_max" in ov and ov["k_max"] is not None:
-            cfg.k_max = max(0, min(9, int(ov["k_max"])))
+            cfg.k_max = max(0, min(10, int(ov["k_max"])))
+        if "prebuf_ms" in ov and ov["prebuf_ms"] is not None:
+            cfg.prebuf_ms = max(0.0, min(500.0, float(ov["prebuf_ms"])))
         if "rate_limit_bps" in ov:
             val = ov["rate_limit_bps"]
             if val is None or float(val) <= 0:
@@ -274,19 +298,36 @@ def _handle_simulate(body: Dict[str, Any]) -> Dict[str, Any]:
     cond = _build_condition(body)
     seed = int(body.get("seed", 1))
     driver = str(body.get("driver", "sim")).lower()
-    if driver not in ("sim", "real"):
+    if driver == "real_linux" and not IS_LINUX:
+        raise PermissionError("Real sockets (Linux) requires a Linux host with tc netem; not available on this OS.")
+    if driver not in ("sim", "real", "real_linux"):
         driver = "sim"
+
+    display_mode = str(body.get("display_mode", "paced")).lower()
+    if display_mode not in ("raw", "paced"):
+        display_mode = "paced"
+    is_paced = display_mode == "paced"
+
     cfg = _build_config(body)
     trace, trace_name = _load_trace_choice(body.get("trace_file"), seed)
+    commit = _git_commit()
 
-    if driver == "real":
+    if driver in ("real", "real_linux"):
         res_tcp = tcp_sse.run_tcp_real(trace, cc="cubic", rtt_ms=cond.rtt_ms, timeout_s=25.0)
-        res_elo = realrun.run_udp_real(trace, "eloquent", cfg=cfg, rtt_ms=cond.rtt_ms, timeout_s=25.0, session_id=101)
-        res_full = realrun.run_udp_real(trace, "full", cfg=cfg, rtt_ms=cond.rtt_ms, timeout_s=25.0, session_id=102)
+        if is_paced:
+            rate = max(1.0, cfg.display_rate_ratio * trace.mean_rate_tps())
+            pr = pacer.pace_timeline(res_tcp.log.display_t, rate, cfg.prebuf_ms)
+            res_tcp.log.display_t = pr.display_t
+            res_tcp.extra.update(
+                M.compute_paced_metrics(res_tcp.log, rate, cond.rtt_ms / 2000.0, pr.underrun_count, pr.underrun_time_s)
+            )
+            res_tcp.extra["peak_buffer_ms"] = pr.peak_buffer_ms
+        res_elo = realrun.run_udp_real(trace, "eloquent", cfg=cfg, rtt_ms=cond.rtt_ms, timeout_s=25.0, session_id=101, paced=is_paced)
+        res_full = realrun.run_udp_real(trace, "full", cfg=cfg, rtt_ms=cond.rtt_ms, timeout_s=25.0, session_id=102, paced=is_paced)
     else:
-        res_tcp = S.run_tcp(trace, cond, seed)
-        res_elo = S.run_udp_v2(trace, cond, seed, "eloquent", cfg=cfg)
-        res_full = S.run_udp_v2(trace, cond, seed, "full", cfg=cfg)
+        res_tcp = S.run_tcp(trace, cond, seed, paced=is_paced, cfg=cfg)
+        res_elo = S.run_udp_v2(trace, cond, seed, "eloquent", cfg=cfg, paced=is_paced)
+        res_full = S.run_udp_v2(trace, cond, seed, "full", cfg=cfg, paced=is_paced)
 
     gen = trace.gen_times(1.0)
     tokens = [
@@ -294,10 +335,22 @@ def _handle_simulate(body: Dict[str, Any]) -> Dict[str, Any]:
         for i, tok in enumerate(trace.tokens)
     ]
 
+    seed_set = "tuning" if seed in C.TUNING_SEEDS else ("held_out" if seed in C.EVAL_SEEDS else "custom")
+    cmd_driver = "real" if driver in ("real", "real_linux") else "sim"
+    repro_cmd = (
+        f"python experiments/reproduce_one.py --cond {cond.id if cond.id else 7} "
+        f"--trace {trace_name} --seed {seed} --display-mode {display_mode} "
+        f"--k-max {cfg.k_max} --driver {cmd_driver}  # commit {commit}"
+    )
+
     return _clean_json(
         {
             "driver": driver,
+            "display_mode": display_mode,
             "seed": seed,
+            "seed_set": seed_set,
+            "git_commit": commit,
+            "reproduce_cmd": repro_cmd,
             "condition": {
                 "id": cond.id,
                 "name": cond.name,
@@ -331,21 +384,22 @@ def _handle_simulate(body: Dict[str, Any]) -> Dict[str, Any]:
 
 class AppHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
-        # Keep console output concise and clean during presentations/tests
         pass
 
     def _send_json(self, payload: Any, status: int = HTTPStatus.OK) -> None:
-        raw = json.dumps(_clean_json(payload)).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(raw)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(raw)
+        try:
+            raw = json.dumps(_clean_json(payload)).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            pass
 
     def _send_file(self, base_dir: Path, rel_path: str, allowed_exts: Optional[set] = None) -> None:
         base = base_dir.resolve()
-        # Reject raw traversal hints immediately
         if ".." in rel_path.replace("\\", "/").split("/"):
             self._send_json({"error": "forbidden"}, HTTPStatus.FORBIDDEN)
             return
@@ -360,11 +414,14 @@ class AppHandler(BaseHTTPRequestHandler):
         if ctype is None:
             ctype = "application/octet-stream"
         data = target.read_bytes()
-        self.send_response(HTTPStatus.OK)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            pass
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
@@ -377,12 +434,19 @@ class AppHandler(BaseHTTPRequestHandler):
             self._send_file(STATIC_DIR, path[len("/static/"):])
             return
         if path.startswith("/results/"):
-            self._send_file(RESULTS_DIR, path[len("/results/"):], allowed_exts={".png"})
+            self._send_file(RESULTS_DIR, path[len("/results/"):], allowed_exts={".png", ".csv"})
             return
         if path == "/api/meta":
-            cfg = _load_tuned_config()
             self._send_json(
                 {
+                    "git_commit": _git_commit(),
+                    "platform": sys.platform,
+                    "is_linux": IS_LINUX,
+                    "stall_definition": M.STALL_DEFINITION,
+                    "seed_sets": {
+                        "tuning": [C.TUNING_SEEDS[0], C.TUNING_SEEDS[-1]],
+                        "held_out": [C.EVAL_SEEDS[0], C.EVAL_SEEDS[-1]],
+                    },
                     "conditions": [
                         {
                             "id": c.id,
@@ -397,7 +461,8 @@ class AppHandler(BaseHTTPRequestHandler):
                         for c in N.CONDITIONS
                     ],
                     "traces": _load_all_trace_meta(),
-                    "tuned_config": _config_to_dict(cfg),
+                    "spec_config": _config_to_dict(_load_spec_config()),
+                    "tuned_config": _config_to_dict(_load_tuned_config()),
                     "presets": PRESETS,
                     "has_linux_results": (RESULTS_DIR / "linux_matrix_summary.csv").exists(),
                 }
@@ -411,6 +476,8 @@ class AppHandler(BaseHTTPRequestHandler):
                     "secondary_lengths": _read_csv_rows(RESULTS_DIR / "secondary_lengths_summary.csv"),
                     "fairness": _read_csv_rows(RESULTS_DIR / "fairness_results.csv"),
                     "linux_matrix_summary": _read_csv_rows(RESULTS_DIR / "linux_matrix_summary.csv"),
+                    "spec_config": _config_to_dict(_load_spec_config()),
+                    "tuned_config": _config_to_dict(_load_tuned_config()),
                 }
             )
             return
@@ -427,6 +494,8 @@ class AppHandler(BaseHTTPRequestHandler):
             body = json.loads(raw.decode("utf-8"))
             result = _handle_simulate(body)
             self._send_json(result)
+        except PermissionError as exc:
+            self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
         except Exception as exc:
             self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
 

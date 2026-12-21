@@ -14,33 +14,39 @@ from typing import Deque, List, Optional, Sequence, Tuple
 from packet import FeedbackPacket
 
 
+# Canonical strictly disjoint seed sets (Part 1, #5)
+TUNING_SEEDS: Tuple[int, ...] = tuple(range(1000, 1010))
+EVAL_SEEDS: Tuple[int, ...] = tuple(range(0, 30))
+
+
 @dataclass
 class ControllerConfig:
-    # Rule 2: loss-driven window
+    # Rule 2: loss-driven window (PDF section 4.4 spec defaults)
     loss_floor: float = 0.005          # below 0.5% -> k_loss = 0
     burst_mult: float = 1.5            # k_loss = 1 + ceil(burst_mult * b)
-    # Rule 3: buffer scaling (ms of buffered text)
+    # Rule 3: buffer scaling (ms of buffered text; PDF section 4.4 spec defaults)
     buf_high_ms: float = 400.0         # > buf_high_ms -> halve k
     buf_low_ms: float = 150.0          # < buf_low_ms -> double k
-    # Rule 5: cap
-    k_max: int = 9                     # max older redundant tokens (9 + 1 newest = 10)
+    # Rule 5: cap (same per-packet cap as Eloquent = 10 tokens total)
+    k_max: int = 10                    # upper bound on k (total pkt capped at max_tokens_per_pkt = 10)
     max_tokens_per_pkt: int = 10       # total token cap (matches Eloquent)
     # Estimator smoothing
     loss_window: int = 64
     ewma_alpha_p: float = 0.25
     ewma_alpha_b: float = 0.35
     rtt_alpha: float = 0.125
-    # Pacer / pre-buffer (PDF section 4.5 & step 3.3)
+    # Shared playout buffer & pacer (identical for all paced protocols; Part 1, #1)
     display_rate_ratio: float = 0.8
-    prebuf_min_ms: float = 30.0
+    prebuf_ms: float = 50.0
+    prebuf_min_ms: float = 50.0        # kept for backwards compatibility with older configs
     prebuf_max_ms: float = 300.0
     prebuf_rtt_mult: float = 1.0
     prebuf_burst_mult: float = 1.0
     # Feedback cadence
     feedback_interval_ms: float = 30.0
-    # Token-bucket rate limit (PDF step 3.4)
-    rate_limit_bps: Optional[float] = None
-    bucket_burst_bytes: int = 4096
+    # Token-bucket rate limit ON by default (Part 1, #6)
+    rate_limit_bps: Optional[float] = 120_000.0
+    bucket_burst_bytes: int = 1024
     # Fixed k used by pacing_only ablation mode
     fixed_k: int = 4
 
@@ -54,7 +60,8 @@ class ControllerConfig:
     def from_json(cls, path) -> "ControllerConfig":
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
-        return cls(**data)
+        valid = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
+        return cls(**valid)
 
 
 class NetworkEstimator:

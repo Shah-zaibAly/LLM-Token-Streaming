@@ -65,6 +65,7 @@ class Receiver:
 
         # Diagnostics
         self.buffer_trace: List[Tuple[float, float]] = []
+        self.peak_buffer_ms: float = 0.0
 
     # ------------------------------------------------------------ helpers
     def _is_complete(self) -> bool:
@@ -105,7 +106,10 @@ class Receiver:
 
     def _record_buf(self, now: float) -> None:
         if self.paced:
-            self.buffer_trace.append((now, float(self.buffer_ms())))
+            b = float(self.buffer_ms())
+            if b > self.peak_buffer_ms:
+                self.peak_buffer_ms = b
+            self.buffer_trace.append((now, b))
 
     def _make_feedback(self, echo_ts_ms: int) -> FeedbackPacket:
         self.feedbacks_sent += 1
@@ -124,14 +128,8 @@ class Receiver:
         )
 
     def _compute_prebuf_ms(self) -> float:
-        if not self._any_gap_seen:
-            return self.cfg.prebuf_min_ms
-        token_ms = 1000.0 / self.display_rate_tps
-        raw = (
-            self.cfg.prebuf_rtt_mult * self.rtt_hint_ms
-            + self.cfg.prebuf_burst_mult * self._local_burst_est * token_ms
-        )
-        return min(self.cfg.prebuf_max_ms, max(self.cfg.prebuf_min_ms, raw))
+        # Shared identical pre-buffer for every paced protocol (Part 1, #1)
+        return float(self.cfg.prebuf_ms)
 
     def _drain_ready(self, now: float, newly_contiguous_start: int) -> List[int]:
         """Release tokens according to raw or paced mode. Returns indices displayed now."""

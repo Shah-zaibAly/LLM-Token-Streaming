@@ -48,7 +48,8 @@ class TestWebApp(unittest.TestCase):
         st, ct, body = self._get("/")
         self.assertEqual(st, 200)
         self.assertIn("text/html", ct)
-        self.assertIn(b"Buffer-Aware Adaptive Redundancy", body)
+        self.assertIn(b"LLM Token Streaming", body)
+        self.assertNotIn("🚀".encode("utf-8"), body)
 
         st, ct, body = self._get("/static/app.js")
         self.assertEqual(st, 200)
@@ -56,7 +57,7 @@ class TestWebApp(unittest.TestCase):
 
         st, ct, body = self._get("/static/style.css")
         self.assertEqual(st, 200)
-        self.assertIn(b"--full", body)
+        self.assertIn(b"--ours", body)
 
         st, ct, body = self._get("/results/fig_k_over_time.png")
         self.assertEqual(st, 200)
@@ -80,27 +81,46 @@ class TestWebApp(unittest.TestCase):
         self.assertGreaterEqual(len(meta["traces"]), 17)
         self.assertEqual(len(meta["presets"]), 4)
         self.assertIn("k_max", meta["tuned_config"])
+        self.assertIn("spec_config", meta)
+        self.assertIn("stall_definition", meta)
+        self.assertIn("git_commit", meta)
+        self.assertIn("seed_sets", meta)
 
     def test_api_results(self):
         st, _, raw = self._get("/api/results")
         self.assertEqual(st, 200)
         res = json.loads(raw.decode("utf-8"))
         self.assertGreater(len(res["phase3_summary"]), 0)
-        self.assertEqual(len(res["phase3_ablation"]), 4)
+        self.assertEqual(len(res["phase3_ablation"]), 5)
         self.assertGreater(len(res["secondary_lengths"]), 0)
         self.assertGreater(len(res["fairness"]), 0)
 
     def test_api_simulate_default_preset(self):
-        st, data = self._post_json("/api/simulate", {"cond_id": 7, "seed": 1, "driver": "sim"})
+        st, data = self._post_json("/api/simulate", {"cond_id": 7, "seed": 1, "driver": "sim", "display_mode": "paced"})
         self.assertEqual(st, 200)
         self.assertEqual(data["condition"]["id"], 7)
+        self.assertEqual(data["display_mode"], "paced")
+        self.assertIn("reproduce_cmd", data)
         self.assertEqual(len(data["tokens"]), 300)
         for p in ("tcp", "eloquent", "full"):
             self.assertEqual(data["runs"][p]["metrics"]["delivered_fraction"], 1.0, p)
             self.assertIsInstance(data["runs"][p]["stall_events"], list)
+            self.assertIn("ttlt_s", data["runs"][p]["metrics"])
         self.assertEqual(len(data["runs"]["full"]["k_log"]), 300)
         self.assertGreater(len(data["runs"]["full"]["buffer_trace"]), 0)
-        self.assertGreater(data["runs"]["tcp"]["metrics"]["stall_ratio"], 0.0)
+        self.assertGreater(data["runs"]["full"]["metrics"]["peak_buffer_ms"], 0.0)
+
+        # Confirm raw mode also works identically across all 3 protocols
+        st_r, raw_d = self._post_json("/api/simulate", {"cond_id": 7, "seed": 1, "driver": "sim", "display_mode": "raw"})
+        self.assertEqual(st_r, 200)
+        self.assertEqual(raw_d["display_mode"], "raw")
+        self.assertGreater(raw_d["runs"]["tcp"]["metrics"]["stall_ratio"], 0.0)
+
+        # On non-Linux, real_linux driver must fail cleanly rather than faking results
+        if not sys.platform.startswith("linux"):
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                self._post_json("/api/simulate", {"cond_id": 7, "seed": 1, "driver": "real_linux"})
+            self.assertEqual(ctx.exception.code, 400)
 
     def test_api_simulate_custom_config_and_rate_limit(self):
         st, data = self._post_json(

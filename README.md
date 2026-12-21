@@ -2,7 +2,7 @@
 
 End-to-end prototype, virtual-time simulator, real OS TCP/UDP socket drivers, experiment suite, presentation dashboard, report, and viva notes.
 
-**Status:** Complete & presentation-ready (Phase 3 tuned & evaluated on 17 real Ollama traces, real-socket Linux scripts ready, offline interactive web frontend included, 66/66 tests passing).
+**Status:** Complete & presentation-ready (Phase 3 tuned & evaluated on 17 real Ollama traces, real Ubuntu Linux `tc netem` + `iperf3` + `tshark` results recorded in `results/`, offline interactive Swiss Lab Report web frontend included, 71/71 tests passing).
 
 Needs **Python 3.9+** (standard library only for the simulator, real-socket drivers, tests, and web dashboard!). `matplotlib` is optional (`eval_phase3.py` and `run_secondary_and_plots.py` fall back to Pillow automatically if `matplotlib` is not installed).
 

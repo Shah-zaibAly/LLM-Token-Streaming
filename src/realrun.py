@@ -230,10 +230,11 @@ def run_udp_real(
     timeout_s: float = 30.0,
     session_id: int = 1,
     rto_floor: float = 0.05,
+    paced: Optional[bool] = None,
 ) -> RunResult:
     """Replay `trace` over real OS UDP sockets using shared Sender/Receiver."""
     cfg = cfg or C.ControllerConfig()
-    controller, paced = _make_v2_controller_and_pacing(mode, cfg)
+    controller, is_paced = _make_v2_controller_and_pacing(mode, cfg, paced_override=paced)
     gen = trace.gen_times(speed)
     n = len(gen)
     payloads = [tok.text.encode("utf-8") for tok in trace.tokens]
@@ -245,8 +246,8 @@ def run_udp_real(
     receiver = Receiver(
         session_id & 0xFFFF,
         cfg,
-        paced=paced,
-        display_rate_tps=display_rate if paced else None,
+        paced=is_paced,
+        display_rate_tps=display_rate if is_paced else None,
         rtt_hint_ms=rtt_ms,
     )
 
@@ -289,6 +290,7 @@ def run_udp_real(
     )
     lag = rtt_ms / 2000.0
     ideal = M.ideal_from_trace(gen, lag)
+    mean_k = sum(e.chosen_k for e in sender.k_log) / len(sender.k_log) if sender.k_log else 0.0
     extra: Dict[str, float] = {
         "packets": float(sender.stats["packets"]),
         "token_entries": float(sender.stats["token_entries"]),
@@ -296,9 +298,11 @@ def run_udp_real(
         "retx_packets": float(sender.stats["retx_packets"]),
         "redundancy_dropped_by_bucket": float(sender.stats["redundancy_dropped_by_bucket"]),
         "feedbacks_sent": float(receiver.feedbacks_sent),
-        "prebuf_chosen_ms": float(receiver.prebuf_chosen_ms),
+        "prebuf_chosen_ms": float(receiver.prebuf_chosen_ms) if is_paced else 0.0,
+        "peak_buffer_ms": float(receiver.peak_buffer_ms) if is_paced else 0.0,
+        "mean_k": float(mean_k),
     }
-    if paced:
+    if is_paced:
         pm = M.compute_paced_metrics(
             log,
             display_rate,

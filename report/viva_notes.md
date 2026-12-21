@@ -1,47 +1,55 @@
 # Viva Preparation Notes — Buffer-Aware Adaptive Redundancy for LLM Token Streaming (EE353)
 
-All simulator numbers below come directly from `results/phase3_summary.csv` (30 held-out seeds `0..29`, disjoint from tuning seeds `1000..1009`), `results/phase3_ablation.csv`, `results/secondary_lengths_summary.csv`, and `results/fairness_results.csv` on real Ollama traces (`llama3.2:1b` at ~86.6 tok/s, `qwen2.5:1.5b` at ~98.7 tok/s). Slots marked **`[LINUX_TONIGHT]`** should be filled if Musa runs `run_matrix.py` / `fairness_test.py` tonight.
+All numbers below come directly from:
+- `results/phase3_summary.csv` & `results/phase3_ablation.csv` (simulator, `n = 30` held-out seeds `0..29`, disjoint from tuning seeds `1000..1009`, both `raw` and shared-`paced` modes, `configs/spec_controller.json` `k_max=10` and `k_max=6`).
+- `results/linux_matrix_summary.csv` (real Ubuntu Linux `tc netem` sockets, `n = 10` trials × 6 conditions × 5 protocols × `raw`/`paced` = `600` rows, 100% delivered).
+- `results/fairness_results.csv` (real `iperf3` TCP CUBIC on Condition 11, 1 Mbps `tc netem`, `sum_received`).
+- `results/capture_tcp.pcap` & `results/capture_full.pcap` (real `tshark` captures on Condition 6).
+- `results/secondary_lengths_summary.csv` (short/long Ollama traces, `n = 10`).
 
 ---
 
 ## 2-Minute Architecture Pitch (say from memory)
-> "LLM chatbots stream tokens over TCP/SSE, so one dropped packet stalls every later token behind head-of-line blocking. Eloquent fixes that over UDP by repeating all unacknowledged tokens in every packet, which wastes bandwidth on clean links and degrades when bursts are long or RTT is high. Our system combines Eloquent-style piggybacked redundancy with an Andes-style client playout buffer and pacer. Every 30 ms—and immediately on any detected gap—the receiver sends a FEEDBACK packet carrying cumulative ACK, 64-bit SACK/sequence bitmaps, and its current buffer level in milliseconds. A 5-rule controller picks `k` (capped at `k_max = 6` tuned on disjoint seeds `1000..1009`): zero when loss is below 1%, burst-scaled when loss rises, halved above 300 ms of buffer, doubled below 100 ms, and never repeating acknowledged tokens. A token-bucket rate limiter drops redundancy first if bandwidth binds. On 30 held-out seeds with real Ollama traces, our full protocol achieves **0.00%** stall under GE 5% burst 4 (vs TCP model `2.37%`, Eloquent `1.54%`) and **0.06%** under burst 8 (vs Eloquent `5.14%`), while using **3–5× less redundancy** than Eloquent (`r=1.83` vs `r=9.04` at RTT 200 ms; `r=0.00` vs `r=5.70` clean)."
+> "LLM chatbots stream tokens over TCP/SSE, so one dropped packet stalls every later token behind head-of-line blocking—and under real Linux TCP CUBIC, bursty loss triggers congestion backoff that causes long freezes. Eloquent fixes HOL blocking over UDP by repeating all unacknowledged tokens in every packet, but pays constant bandwidth overhead even on clean links. Our system combines Eloquent-style piggybacked redundancy with an Andes-style client playout buffer and pacer. Every 30 ms—and immediately on any gap—the receiver sends a 43-byte FEEDBACK packet carrying cumulative ACK, 64-bit SACK and sequence bitmaps, and its playout-buffer level in milliseconds. A 5-rule controller picks `k` (spec defaults: zero below 0.5% loss, `1 + ceil(1.5 × b)` under loss, halved above 400 ms buffer, doubled below 150 ms, never repeating ACKed tokens, capped at `k_max = 10` with a 120 kbps token-bucket rate limiter that sheds redundancy first). To be strictly fair, we evaluate **every protocol including TCP** in both `raw` and identical shared-`paced` (`0.8×`, `50 ms` pre-buffer) modes. In our cwnd-free simulator, giving TCP the same pacer shrinks simulated TCP stalls so paced CIs overlap—which we report honestly—while on **real Ubuntu Linux with `tc netem`**, real kernel TCP CUBIC still stalls `16.5%` on burst-8 loss and `19.3%` on a 1 Mbps bottleneck even when paced, whereas our full paced protocol achieves **`0.00%` stall across all 6 tested Linux conditions** (`n = 10`), cuts redundancy **2–3.6× versus Eloquent** (`0.00` vs `5.46` clean; `2.48` vs `8.86` at RTT 200 ms), and lets competing `iperf3` TCP CUBIC retain **97.7%** of its solo throughput."
 
 ---
 
 ## All 17 Viva Questions (PDF §11)
 
 **1. What problem are you solving?**
-LLM text streams token by token. Over TCP, one lost packet blocks every later token until it is retransmitted (head-of-line blocking), so the user sees a freeze followed by a burst. We reduce those freezes under packet loss while keeping redundancy bandwidth low.
+LLM text streams token by token. Over TCP, one lost packet blocks every later token until it is retransmitted (head-of-line blocking), and under real Linux CUBIC bursty loss triggers congestion backoff, causing visible freezes followed by bursts. We reduce those freezes under loss while keeping redundancy bandwidth low.
 
 **2. Why not just fix TCP?**
-TCP guarantees strict in-order byte delivery, so head-of-line blocking is inherent to the transport contract. LLM tokens can carry explicit indices, so the application can deduplicate and reorder independently without blocking at the transport layer.
+TCP guarantees strict in-order byte delivery, so head-of-line blocking is inherent to the transport contract. LLM tokens can carry explicit indices, so the application can deduplicate and reorder independently without blocking at the transport layer. (We also tested real Linux TCP BBR—it avoids CUBIC's worst backoffs, though it still stalled `1.58%` on `#7 paced` and `2.26%` with `899 ms` TTFT on `#11 paced`, with overlapping CIs against our protocol.)
 
 **3. What does Eloquent do, and what is its weakness?**
-Eloquent (Li et al., arXiv:2401.12961) runs over UDP and piggybacks unacknowledged tokens alongside each new token (up to 10 tokens per packet). Its own paper notes gains shrink when bursts are long and RTT is high because not all unacked tokens fit in one packet—and it always sends redundant copies even on clean links (our runs: **5.70** extra copies/token on Condition 1 clean, **9.04** at RTT 200 ms).
+Eloquent (Li et al., arXiv:2401.12961) runs over UDP and piggybacks unacknowledged tokens alongside each new token (up to 10 tokens per packet). Its own paper notes gains shrink when bursts are long and RTT is high because not all unacked tokens fit in one packet—and it always sends redundant copies even on clean links (measured identically in simulator and real Linux: **5.46** extra copies/token on Condition 1 clean, **8.86–8.94** at RTT 200 ms).
 
 **4. What does Andes do?**
 Andes (Liu et al., arXiv:2404.16283) defines a streaming QoE metric comparing actual vs ideal token consumption (`1 - S_delay / S_whole`) and introduces client-side token pacing. Andes targets serving/scheduling contention rather than packet-loss recovery.
 
 **5. What is new in your work?**
-A feedback-driven controller that sets redundancy `k` from forward-path loss rate `p`, mean burst length `b`, RTT, and the receiver's playout-buffer level, paired with buffer-aware pacing and a token-bucket rate limiter. We do not claim to invent redundancy or pacing—our contribution is adapting redundancy to buffer state and quantifying the tradeoff via ablation.
+A feedback-driven controller that sets redundancy `k` from forward-path loss rate `p`, mean burst length `b`, RTT, and the receiver's playout-buffer level, paired with a shared playout pacer and default-ON `120 kbps` token-bucket rate limiter. We do not claim to invent redundancy or pacing—our contribution is adapting redundancy to buffer state, isolating pacing via a shared pacer applied to **every** protocol (including TCP), and validating on real Linux `tc netem` sockets.
 
 **6. How does your controller decide?**
-Five rules from PDF §4.4 (all thresholds in `configs/tuned_controller.json`, tuned on seeds `1000..1009`):
-1. Estimate forward loss `p`, burst length `b` (via a 64-bit `seq_recv_mask`, immune to lost ACKs), smoothed RTT (RFC 6298 with `NO_ECHO` guard on heartbeats so idle gaps never poison RTT), and receiver `buffer_ms`.
-2. If `p < 0.01` (`loss_floor`), `k_loss = 0`; else `k_loss = 1 + ceil(1.0 * b)`.
-3. Buffer scaling: if `buffer_ms > 300 ms`, halve `k`; if `buffer_ms < 100 ms`, double `k`; else keep `k`.
-4. Never repeat acknowledged or SACKed tokens (only confirmed holes + unacked recent tokens).
-5. Cap `k` at `k_max = 6` (max 7 tokens/pkt tuned, within the 10-token Eloquent cap).
+Five rules from PDF §4.4 (`configs/spec_controller.json`):
+1. Estimate forward loss `p`, burst length `b` (via a 64-bit `seq_recv_mask`, immune to lost ACKs), smoothed RTT (RFC 6298 with `NO_ECHO = 0xFFFFFFFF` guard on heartbeats so idle gaps never poison RTT), and receiver `buffer_ms`.
+2. If `p < 0.005` (`loss_floor`), `k_loss = 0`; else `k_loss = 1 + ceil(1.5 * b)`.
+3. Buffer scaling: if `buffer_ms > 400 ms`, halve `k`; if `buffer_ms < 150 ms`, double `k`; else keep `k_loss`.
+4. Never repeat acknowledged or SACKed tokens (confirmed holes earliest-first, then most recent unacked tokens).
+5. Cap `k` at `k_max = 10` (within the 10-token packet cap; disjoint tuning on seeds `1000..1009` also tested `k_max = 6` in `configs/tuned_controller.json`), plus a `120 kbps` token-bucket limiter that sheds proactive repeats first.
 
 **7. Why does buffer level matter?**
-It measures how close the user is to a stall. A full buffer absorbs a burst silently, so spending extra bandwidth there is wasted; an empty buffer means the very next loss causes a visible freeze.
+It measures how close the user is to a stall. A full buffer absorbs a burst silently, so spending extra bandwidth there is wasted (buffer halving cuts Linux `#6` redundancy from `3.35` in `raw` to `2.11` in `paced`, and `#10` from `3.44` to `2.48`); an empty buffer means the very next loss causes a visible freeze.
 
 **8. Why two loss models?**
-Bernoulli drops packets independently (easy baseline). Real wireless/internet paths lose packets in bursts, which Gilbert-Elliott models with Good and Bad states (`P(B→G)=1/L`, `P(G→B)=p/(1-p)/L`). Bursts defeat naive small redundancy (`Fixed k=4` hits **12.03%** stall at RTT 200 ms vs **1.28%** for Full).
+Bernoulli drops packets independently (easy baseline). Real wireless/internet paths lose packets in bursts, which Gilbert-Elliott models with Good and Bad states (`P(B→G)=1/L`, `P(G→B)=p/(1-p)/L`). Bursts defeat fixed small redundancy (`Fixed k=4 raw` hits **12.03%** stall in sim and **6.09%** on Linux at RTT 200 ms; real Linux TCP CUBIC hits **26.2–33.2%** raw and **14.6–16.5%** paced on `#6–#7`).
 
-**9. How do you know your emulator is right?**
-We validated `netmodel.py` over 100,000 packets against configured loss rate and burst length (`analysis/validation_netmodel.csv`/`.png`), verified 60 unit + real-socket tests pass, and built `realrun.py` / `tcp_sse.py` reusing the exact same `Sender`/`Receiver`/`packet.py` state machines for Linux `tc netem` validation. `[LINUX_TONIGHT: insert simulator vs tc netem agreement numbers here.]`
+**9. How do you know your simulator and emulator are right?**
+Three layers of validation:
+1. `netmodel.py` validated over 100,000 packets against configured loss/burst (`analysis/validation_netmodel.csv`/`.png`).
+2. `71/71` unit, simulator, real-socket, and web-app tests pass.
+3. **Real Linux `tc netem` validation (`results/linux_matrix_summary.csv`, `n=10`):** UDP redundancy matches the simulator almost identically (`#1`: Eloquent `5.46` real vs `5.46` sim, Full `0.00` vs `0.00`; `#6`: Eloquent `5.69` vs `5.73`, Full paced `2.11` vs `2.51`; `#10`: Eloquent `8.86` vs `8.86`, Full paced `2.48` vs `2.67`), while real Linux TCP CUBIC exposed much heavier stalls than our cwnd-free simulator predicted—confirming why real-socket Linux validation was essential. Also captured real `.pcap` traces with `tshark` (`results/capture_tcp.pcap`: 2 TCP retransmissions, `21.97%` stall; `results/capture_full.pcap`: 431 UDP frames, `0.00%` stall).
 
 **10. Why UDP and not QUIC?**
 Raw UDP gives complete control over per-packet redundancy packing and wire format (16-byte DATA header, 3 bytes/token, 43-byte FEEDBACK). QUIC datagrams (RFC 9221) occupy the same unreliable-datagram class inside an encrypted, congestion-controlled connection and are natural future work.
@@ -50,26 +58,34 @@ Raw UDP gives complete control over per-packet redundancy packing and wire forma
 No—it is our faithful re-implementation from Li et al. (2024): newest token plus earliest unacknowledged tokens up to 10 per packet. We state this explicitly everywhere so the comparison tests the mechanism, not the authors' code.
 
 **12. What were your results?**
-On real Ollama medium traces (30 held-out seeds, 100% delivery):
-- **Condition 6 (GE 5%, burst 4, RTT 50 ms):** stall ratio was **2.37 ± 1.91%** for TCP (model), **1.54 ± 2.83%** for Eloquent-style (`r=6.02`), **1.34 ± 2.51%** for Fixed k=4 (`r=4.29`), and **0.00 ± 0.00%** for Full (`r=1.85`).
-- **Condition 7 (GE 5%, burst 8, RTT 50 ms):** TCP **2.83 ± 2.59%**, Eloquent **5.14 ± 6.08%** (`r=6.63`), Fixed k=4 **4.31 ± 4.42%** (`r=4.97`), Adaptive-only **1.03 ± 0.76%** (`r=2.68`), Pacing-only **2.27 ± 3.11%** (`r=4.01`), Full **0.06 ± 0.12%** (`r=1.51`).
-- **Condition 1 (clean):** Full sends **0.00** extra copies/token vs Eloquent's **5.70** and Fixed k=4's **4.20**.
-- **Condition 10 (RTT 200 ms):** Full **1.28 ± 2.17%** (`r=1.83`) vs Eloquent **3.10 ± 5.08%** (`r=9.04`) and Fixed k=4 **12.03 ± 5.39%** (`r=4.12`).
+- **Real Linux `tc netem` (`n = 10`, 100% delivery, `configs/spec_controller.json`):**
+  - `full (paced)` achieved **`0.00 ± 0.00%` stall across all 6 conditions (`#1, #4, #6, #7, #10, #11`)**.
+  - **#6 (GE 5% b=4):** `full raw` `0.00%` vs `tcp_cubic raw` **`26.17 ± 21.01%`** *(separated)*; `full paced` `0.00%` (`r=2.11`) vs `tcp_cubic paced` `14.60 ± 15.65%` *(CI touches 0 -> no clear difference at n=10)*, `eloquent paced` `0.00%` (`r=5.69`).
+  - **#7 (GE 5% b=8):** `full paced` `0.00%` (`r=2.15`) vs `tcp_cubic paced` **`16.52 ± 15.06%`** *(separated)*, `tcp_bbr paced` `1.58 ± 2.43%` *(no clear difference)*, `eloquent paced` `0.00%` (`r=5.71`).
+  - **#10 (RTT 200 ms):** `full paced` `0.00%` (`r=2.48`) vs `eloquent paced` `0.00%` (`r=8.86`, **3.6× higher redundancy**), `tcp_bbr paced` `3.33 ± 7.04%`, `fixed4 paced` `1.07 ± 1.65%`.
+  - **#11 (1 Mbps bottleneck):** `full paced` `0.00%` (`r=2.34`, TTFT `131 ms`) vs `tcp_cubic paced` **`19.33 ± 18.45%`** *(separated)*, `tcp_bbr paced` `2.26 ± 3.68%` (TTFT `899 ms`), `fixed4 paced` `5.82 ± 6.89%`, `eloquent paced` `1.55 ± 2.92%` (`r=7.16`).
+- **Simulator (`n = 30` held-out seeds `0..29`):**
+  - In `raw` mode, `full_k10` cleanly beats TCP on `#4` (`0.00%` vs `2.33±1.09%`), `#6` (`0.11±0.21%` vs `2.37±1.91%`), and `#11` (`0.12±0.22%` vs `2.31±1.90%`).
+  - In shared-`paced` mode, `TCP (paced)` drops to `0.13±0.26%` (`#6`) and `0.41±0.57%` (`#7`), overlapping `full_k10 (paced)` (`0.00%` `#6`, `0.45±0.84%` `#7`) → **no clear difference** in simulator paced stall ratio, while redundancy savings remain strongly separated everywhere (`r=0.00` vs `5.46` clean; `r=2.51` vs `5.73` `#6`; `r=2.67` vs `8.86` `#10`).
 
 **13. Where does your protocol lose or not help?**
-- **Very low/no loss (Cond 1):** nobody stalls anyway; Full saves overhead (`r=0.00` vs `r=5.70`) rather than stall time.
-- **Latency & TTFT tradeoff:** pacing at `0.8 × trace_rate` adds **+30 ms TTFT** on clean links (`87.4 ms` vs `57.4 ms` for Eloquent) and causes raw-timeline QoE drift (**0.78–0.82** vs **0.999** unpaced), though paced QoE stays **0.92–0.99**.
-- **Overlapping CIs:** on Conditions 6, 7, 9, 10, 11, Full has the lowest mean stall ratio, but its 95% CI overlaps Eloquent-style and Adaptive-only—so we report those honestly as lower mean with overlapping CIs, not proven separation.
-- **At high RTT without pacing (`adaptive_only`, Cond 10):** `6.42 ± 3.98%` stall vs Eloquent `3.10 ± 5.08%`, showing that **both** adaptation and pacing are needed together.
+- **Clean links (`#1`):** nobody stalls anyway; Full saves overhead (`r=0.00` vs Eloquent `r=5.46`) rather than stall time.
+- **Latency & TTFT tradeoff:** `0.8×` pacing with `50 ms` pre-buffer adds **+50 ms TTFT** (`107` vs `57 ms` clean in sim; `111` vs `60 ms` on Linux) and extends TTLT (`4.16 s` vs `3.30 s` clean), lowering raw-timeline QoE (`0.79–0.82`) while paced QoE stays `0.93–0.98`.
+- **High RTT without pacing (`#10 raw`):** On Linux `#10 raw`, Eloquent (`0.98±1.02%`, `r=8.86`) beats `full raw` (`4.27±2.27%`, `r=3.44`) with separated CIs; adding pacing drops `full` to `0.00%` (`r=2.48`), proving both pieces work together.
+- **Overlapping CIs:** In simulator paced mode, all stall CIs overlap across all 11 conditions (**no clear difference**). On Linux, `full` overlaps `tcp_bbr` and `eloquent (paced)` on stall ratio (**no clear difference** in stall, though `full` cuts Eloquent redundancy 2–3.6×).
 
 **14. Is it fair to TCP?**
-From simulator wire-rate measurements on a 1 Mbps bottleneck (Condition 11), Full uses **51.3 kbps** (leaving **94.9%** headroom for TCP; Eloquent uses **76.9 kbps**, leaving **92.3%**). Because an LLM token stream has far lower demand than a 1 Mbps link, raw Jain's index is **0.55** (Full) vs **0.58** (Eloquent)—reflecting asymmetric demand, not starvation. Full also enforces a token-bucket rate limiter that sheds redundancy first. `[LINUX_TONIGHT: insert real iperf3 TCP CUBIC solo / with-Full / with-Eloquent Mbps and Jain index.]`
+Yes—verified directly with real **`iperf3` TCP CUBIC (`sum_received`) on a 1 Mbps `tc netem` bottleneck (Condition 11, 10 s, `results/fairness_results.csv`)**:
+- **TCP CUBIC solo:** `0.856 Mbps`.
+- **Competing with `full` (`120 kbps` token-bucket cap):** TCP CUBIC gets **`0.837 Mbps` (`97.7%` retained)**, UDP uses `0.028 Mbps`, `Jain = 0.5331`.
+- **Competing with `eloquent`:** TCP CUBIC gets **`0.811 Mbps` (`94.7%` retained)**, UDP uses `0.053 Mbps`, `Jain = 0.5645`.
+- Standard Jain's index (~0.53) reflects asymmetric demand (a single LLM stream only needs ~28 kbps on a 1 Mbps link), not starvation—TCP retains 97.7% of its solo throughput, and `full` enforces a `120 kbps` token-bucket cap that sheds redundancy first.
 
 **15. Why 10+ trials, and what is a confidence interval?**
-One random loss seed can be lucky. Running multiple seeds (30 in simulator, 10 planned on Linux) and reporting `mean ± t(0.975, n-1) · s / sqrt(n)` bounds where the true mean likely lies. Non-overlapping 95% CIs indicate a clear difference; overlapping CIs mean the data do not conclusively separate them.
+One random loss seed can be lucky. Running multiple trials (`n = 30` in simulator, `n = 10` on Linux) and reporting `mean ± t(0.975, n-1) · s / sqrt(n)` bounds where the true mean likely lies. Non-overlapping 95% CIs indicate a clear difference; whenever 95% CIs overlap, we explicitly state **"no clear difference"**.
 
 **16. What are the limits?**
-Small local models (`llama3.2:1b`, `qwen2.5:1.5b`, faster than 20–50 tok/s at ~87–99 tok/s); `qwen2.5-1.5b_short_0.json` omitted due to cold-start outlier; emulated `netmodel`/`tc netem` rather than open internet; re-implemented Eloquent; rule-based controller; TCP in simulator is a SACK+RTO model (no cwnd/CUBIC/BBR).
+Small local models (`llama3.2:1b` ~86.6 tok/s, `qwen2.5:1.5b` ~98.7 tok/s—faster than 20–50 tok/s); `qwen2.5-1.5b_short_0.json` omitted due to cold-start outlier; emulated `netmodel`/`tc netem` on loopback rather than open internet; re-implemented Eloquent; rule-based controller; TCP in simulator is a SACK+RTO model without cwnd/CUBIC/BBR (addressed by running real Linux kernel CUBIC and BBR sockets).
 
 **17. What would you do with another month?**
 Replace repeated copies with XOR/Reed-Solomon parity FEC so a burst can be reconstructed with less overhead, implement over QUIC datagrams (RFC 9221) with congestion control, test on real cellular/Wi-Fi paths, and explore a learned controller in the spirit of Pensieve.
@@ -80,25 +96,9 @@ Replace repeated copies with XOR/Reed-Solomon parity FEC so a burst can be recon
 - **HOL blocking:** Later bytes wait because an earlier TCP segment is missing.
 - **Bernoulli vs Gilbert-Elliott:** Independent random drops vs bursty 2-state Good/Bad drops.
 - **Redundancy window `k`:** Max older unacked tokens piggybacked in each DATA packet.
-- **Playout buffer & pacer:** Holds contiguous tokens, starts after a short pre-buffer, releases at `0.8 × trace_rate`.
-- **Stall ratio:** Excess display gap time (`> 200 ms`, subtracting LLM's own generation pause) divided by session duration.
+- **Shared playout buffer & pacer:** Holds contiguous tokens, pre-buffers `50 ms`, releases at `0.8 × trace_rate`—applied identically to every protocol in `paced` mode.
+- **Stall ratio:** Excess display gap time (`gap > max(gen_gap, 200 ms)` by `> 10 ms`) divided by session display span.
+- **TTLT:** Time to last token (`display_t[-1] - request_t`), showing the full latency cost of pacing.
 - **Underrun ratio:** Time the paced buffer is empty when a token is due divided by session duration.
 - **Andes QoE:** `1 - S_delay / S_whole` (1.0 = no delay vs ideal consumption timeline).
-- **Ablation:** Turning off pacing (`adaptive_only`) or adaptation (`pacing_only`) to isolate each piece's contribution.
-
----
-
-## Copy-Paste Commands for Musa Tonight (Ubuntu)
-```bash
-cd LLM-Token-Streaming-main
-sudo -v
-
-# 1) Tonight's real Linux validation (~25-30 min, resumable!)
-python3 experiments/run_matrix.py --preset tonight --iface lo
-
-# 2) Real iperf3 fairness test (~40 s)
-python3 experiments/fairness_test.py --iface lo --cond 11 --duration 10
-
-# 3) Wireshark/tshark captures (~15 s)
-sudo bash experiments/capture_wireshark.sh lo
-```
+- **Ablation:** Turning off pacing (`redundancy_only` = `full_k10 raw`) or adaptation (`pacing_only` = `fixed4 paced`) to isolate each piece's contribution.

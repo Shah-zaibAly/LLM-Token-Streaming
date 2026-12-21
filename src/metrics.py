@@ -38,6 +38,14 @@ LATE_SLACK = 0.200        # a token is "late" if shown >200 ms after its ideal t
 MIN_EXCESS = 0.010        # delay beyond the generation gap must exceed 10 ms to count as a stall
                           # (filters microsecond serialization noise, far below what a user sees)
 
+# Single-source-of-truth stall definition shown in UI and report
+STALL_DEFINITION = (
+    "A stall occurs on token i >= 1 when the inter-token display gap "
+    "(display_t[i] - display_t[i-1]) exceeds max(gen_gap_i, 200 ms) by more than 10 ms. "
+    "Stalled time is that excess; stall_ratio = sum(stalled_time) / (display_t[-1] - display_t[0]). "
+    "Applied identically to every protocol in both raw and paced modes."
+)
+
 
 @dataclass
 class SessionLog:
@@ -116,7 +124,7 @@ def compute_metrics(log: SessionLog, ideal_t: Sequence[float]) -> Dict[str, floa
         "delivered_fraction": n / n_total if n_total else 0.0,
     }
     if n == 0:
-        m.update(ttft_s=math.inf, stall_ratio=1.0, stall_ratio_raw=1.0, stall_count=0,
+        m.update(ttft_s=math.inf, ttlt_s=math.inf, stall_ratio=1.0, stall_ratio_raw=1.0, stall_count=0,
                  max_stall_s=math.inf, jitter_ms=0.0, late_share=1.0, overhead=math.nan, qoe=0.0)
         return m
 
@@ -131,6 +139,7 @@ def compute_metrics(log: SessionLog, ideal_t: Sequence[float]) -> Dict[str, floa
     stalled_raw = [max(0.0, g - STALL_THRESHOLD) for g in gaps]
 
     m["ttft_s"] = disp[0] - log.request_t
+    m["ttlt_s"] = disp[-1] - log.request_t
     m["stall_ratio"] = sum(stalled_net) / span if span > 0 else 0.0
     m["stall_ratio_raw"] = sum(stalled_raw) / span if span > 0 else 0.0
     m["stall_count"] = sum(1 for s in stalled_net if s > 0)
@@ -196,3 +205,10 @@ def jain_index(*throughputs: float) -> float:
     s = sum(throughputs)
     sq = sum(x * x for x in throughputs)
     return (s * s) / (len(throughputs) * sq) if sq > 0 else 1.0
+
+
+def ci95_overlap(mu1: float, hw1: float, mu2: float, hw2: float) -> bool:
+    """Return True if two 95% confidence intervals [mu-hw, mu+hw] overlap."""
+    if any(math.isnan(x) for x in (mu1, hw1, mu2, hw2)):
+        return True
+    return (mu1 - hw1) <= (mu2 + hw2) and (mu2 - hw2) <= (mu1 + hw1)

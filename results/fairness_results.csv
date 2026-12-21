@@ -1,3 +1,3 @@
 source,mode,link_mbps,tcp_solo_mbps,tcp_with_udp_mbps,udp_mbps,tcp_retention_pct,jain_index
-sim_wire_budget,full,1,1,0.9487,0.0513,94.87,0.5539
-sim_wire_budget,eloquent,1,1,0.9231,0.0769,92.31,0.5828
+iperf3_netem,full,1,0.8564,0.8367,0.0277,97.69,0.5331
+iperf3_netem,eloquent,1,0.8564,0.8114,0.0525,94.74,0.5645

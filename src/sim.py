@@ -43,10 +43,13 @@ from controller import (
     AdaptiveController,
     ControllerConfig,
     DupController,
+    EVAL_SEEDS,
     EloquentController,
     FixedController,
+    TUNING_SEEDS,
 )
 from netmodel import Condition, Path, UDP_IP_OVERHEAD
+from pacer import pace_timeline
 from packet import DonePacket, decode_packet, encode_packet
 from receiver import Receiver
 from sender import Sender
@@ -83,6 +86,8 @@ class RunResult:
             "qoe_paced",
             "redundancy_dropped_by_bucket",
             "prebuf_chosen_ms",
+            "peak_buffer_ms",
+            "mean_k",
         ):
             if key in self.extra:
                 m[key] = self.extra[key]
@@ -356,8 +361,16 @@ def run_udp(trace: Trace, cond: Condition, seed: int, policy: Policy,
 
 
 # ================================================================== TCP run
-def run_tcp(trace: Trace, cond: Condition, seed: int, speed: float = 1.0,
-            rto_floor: float = 0.2, dupthresh: int = 3) -> RunResult:
+def run_tcp(
+    trace: Trace,
+    cond: Condition,
+    seed: int,
+    speed: float = 1.0,
+    rto_floor: float = 0.2,
+    dupthresh: int = 3,
+    paced: bool = False,
+    cfg: Optional[ControllerConfig] = None,
+) -> RunResult:
     sim, path = _Sim(), Path(cond, seed)
     gen = trace.gen_times(speed)
     n = len(gen)
@@ -454,18 +467,71 @@ def run_tcp(trace: Trace, cond: Condition, seed: int, speed: float = 1.0,
     for i, g in enumerate(gen):
         sim.at(g, on_gen, i)
     sim.run(gen[-1] + HORIZON_AFTER_LAST_GEN)
-    return _finish(trace, cond, gen, first_arrival, stats, path)
+    return _finish(trace, cond, gen, first_arrival, stats, path, paced=paced, cfg=cfg, speed=speed)
 
 
 # ================================================================== common
-def _finish(trace, cond, gen, first_arrival, stats, path) -> RunResult:
-    display = M.in_order_times(first_arrival)
-    log = M.SessionLog(request_t=0.0, gen_t=list(gen), display_t=display,
-                       bytes_sent=int(stats["wire_bytes"]), unique_bytes=trace.payload_bytes())
-    ideal = M.ideal_from_trace(gen, cond.rtt_ms / 2000.0)
+def _finish(
+    trace,
+    cond,
+    gen,
+    first_arrival,
+    stats,
+    path,
+    paced: bool = False,
+    cfg: Optional[ControllerConfig] = None,
+    speed: float = 1.0,
+) -> RunResult:
+    cfg = cfg or ControllerConfig()
+    in_order = M.in_order_times(first_arrival)
+    lag = cond.rtt_ms / 2000.0
+    ideal = M.ideal_from_trace(gen, lag)
     extra = dict(stats)
     extra["loss_fwd_measured"] = path.fwd.loss_rate_measured
-    return RunResult(log, ideal, extra)
+    extra["mean_k"] = 0.0
+    traces: Dict[str, list] = {}
+
+    if paced:
+        trace_rate = trace.mean_rate_tps() * speed
+        display_rate = max(1.0, cfg.display_rate_ratio * trace_rate) if trace_rate > 0 else 20.0
+        pr = pace_timeline(in_order, display_rate, cfg.prebuf_ms)
+        display = pr.display_t
+        log = M.SessionLog(
+            request_t=0.0,
+            gen_t=list(gen),
+            display_t=display,
+            bytes_sent=int(stats["wire_bytes"]),
+            unique_bytes=trace.payload_bytes(),
+        )
+        pm = M.compute_paced_metrics(
+            log,
+            display_rate,
+            lag,
+            underrun_count=pr.underrun_count,
+            underrun_time_s=pr.underrun_time_s,
+        )
+        extra.update(pm)
+        extra["prebuf_chosen_ms"] = float(cfg.prebuf_ms)
+        extra["peak_buffer_ms"] = float(pr.peak_buffer_ms)
+        traces["buffer_trace"] = pr.buffer_trace
+    else:
+        display = in_order
+        log = M.SessionLog(
+            request_t=0.0,
+            gen_t=list(gen),
+            display_t=display,
+            bytes_sent=int(stats["wire_bytes"]),
+            unique_bytes=trace.payload_bytes(),
+        )
+        extra["underrun_count"] = 0.0
+        extra["underrun_time_s"] = 0.0
+        extra["underrun_ratio"] = 0.0
+        extra["prebuf_chosen_ms"] = 0.0
+        extra["peak_buffer_ms"] = 0.0
+        trace_rate = trace.mean_rate_tps() * speed
+        display_rate = max(1.0, cfg.display_rate_ratio * trace_rate) if trace_rate > 0 else 20.0
+        extra["qoe_paced"] = M.qoe(display, M.ideal_from_speed(0.0, gen[0] + lag, display_rate, len(gen)))
+    return RunResult(log, ideal, extra, traces)
 
 
 # =============================================================== UDP v2 run
@@ -481,20 +547,24 @@ V2_MODES = {
 }
 
 
-def _make_v2_controller_and_pacing(mode: str, cfg: ControllerConfig):
+def _make_v2_controller_and_pacing(mode: str, cfg: ControllerConfig, paced_override: Optional[bool] = None):
     if mode == "eloquent":
-        return EloquentController(cfg.max_tokens_per_pkt), False
-    if mode == "dup":
-        return DupController(), False
-    if mode.startswith("fixed"):
-        return FixedController(int(mode[5:]), cfg.max_tokens_per_pkt), False
-    if mode == "adaptive_only":
-        return AdaptiveController(cfg, buffer_aware=False), False
-    if mode == "pacing_only":
-        return FixedController(cfg.fixed_k, cfg.max_tokens_per_pkt), True
-    if mode == "full":
-        return AdaptiveController(cfg, buffer_aware=True), True
-    raise KeyError(f"unknown v2 mode: {mode}")
+        ctrl, default_paced = EloquentController(cfg.max_tokens_per_pkt), False
+    elif mode == "dup":
+        ctrl, default_paced = DupController(), False
+    elif mode.startswith("fixed"):
+        ctrl, default_paced = FixedController(int(mode[5:]), cfg.max_tokens_per_pkt), False
+    elif mode == "adaptive_only":
+        ctrl, default_paced = AdaptiveController(cfg, buffer_aware=False), False
+    elif mode == "pacing_only":
+        ctrl, default_paced = FixedController(cfg.fixed_k, cfg.max_tokens_per_pkt), True
+    elif mode == "full":
+        paced_eff = True if paced_override is None else bool(paced_override)
+        # In raw mode there is no playout buffer, so buffer scaling is off
+        ctrl, default_paced = AdaptiveController(cfg, buffer_aware=paced_eff), paced_eff
+    else:
+        raise KeyError(f"unknown v2 mode: {mode}")
+    return ctrl, (default_paced if paced_override is None else bool(paced_override))
 
 
 def run_udp_v2(
@@ -505,10 +575,15 @@ def run_udp_v2(
     cfg: Optional[ControllerConfig] = None,
     speed: float = 1.0,
     rto_floor: float = 0.05,
+    paced: Optional[bool] = None,
 ) -> RunResult:
-    """Run the shared Sender + Receiver + binary packet codec over netmodel.Path."""
+    """Run the shared Sender + Receiver + binary packet codec over netmodel.Path.
+
+    When `paced` is explicitly True or False, overrides the mode's default
+    display mode so EVERY protocol can be evaluated fairly in both raw and paced modes.
+    """
     cfg = cfg or ControllerConfig()
-    controller, paced = _make_v2_controller_and_pacing(mode, cfg)
+    controller, is_paced = _make_v2_controller_and_pacing(mode, cfg, paced_override=paced)
     sim, path = _Sim(), Path(cond, seed)
     gen = trace.gen_times(speed)
     n = len(gen)
@@ -522,8 +597,8 @@ def run_udp_v2(
     receiver = Receiver(
         session_id,
         cfg,
-        paced=paced,
-        display_rate_tps=display_rate if paced else None,
+        paced=is_paced,
+        display_rate_tps=display_rate if is_paced else None,
         rtt_hint_ms=cond.rtt_ms,
     )
 
@@ -631,6 +706,7 @@ def run_udp_v2(
     )
     lag = cond.rtt_ms / 2000.0
     ideal = M.ideal_from_trace(gen, lag)
+    mean_k = sum(e.chosen_k for e in sender.k_log) / len(sender.k_log) if sender.k_log else 0.0
     extra: Dict[str, float] = {
         "packets": sender.stats["packets"],
         "token_entries": sender.stats["token_entries"],
@@ -640,9 +716,11 @@ def run_udp_v2(
         "loss_fwd_measured": path.fwd.loss_rate_measured,
         "redundancy_dropped_by_bucket": sender.stats["redundancy_dropped_by_bucket"],
         "feedbacks_sent": receiver.feedbacks_sent,
-        "prebuf_chosen_ms": receiver.prebuf_chosen_ms,
+        "prebuf_chosen_ms": receiver.prebuf_chosen_ms if is_paced else 0.0,
+        "peak_buffer_ms": receiver.peak_buffer_ms if is_paced else 0.0,
+        "mean_k": mean_k,
     }
-    if paced:
+    if is_paced:
         pm = M.compute_paced_metrics(
             log,
             display_rate,

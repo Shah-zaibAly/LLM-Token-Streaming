@@ -99,7 +99,11 @@ def _run_iperf(port: int, duration: int) -> float:
         check=True,
     )
     data = json.loads(proc.stdout)
-    return float(data["end"]["sum_sent"]["bits_per_second"]) / 1e6
+    end = data["end"]
+    # Use sum_received (actual delivered throughput across netem bottleneck)
+    # rather than sum_sent (which includes data still sitting in kernel TCP send buffers).
+    bps = end.get("sum_received", end.get("sum_sent", {})).get("bits_per_second", 0.0)
+    return float(bps) / 1e6
 
 
 def main() -> int:
@@ -108,7 +112,7 @@ def main() -> int:
     ap.add_argument("--cond", type=int, default=11)
     ap.add_argument("--duration", type=int, default=10)
     ap.add_argument("--port", type=int, default=5201)
-    ap.add_argument("--config", default=str(ROOT / "configs" / "tuned_controller.json"))
+    ap.add_argument("--config", default=str(ROOT / "configs" / "spec_controller.json"))
     ap.add_argument("--out", default=str(ROOT / "results" / "fairness_results.csv"))
     ap.add_argument("--sim-only", action="store_true")
     args = ap.parse_args()
@@ -127,9 +131,10 @@ def main() -> int:
     tr = traces[0]
     cond = N.condition_by_id(args.cond)
 
-    # Apply rate limit on full mode (500 kbps cap so UDP can never starve a 1 Mbps link)
+    # Respect configured rate limit (120 kbps in spec_controller.json); only set fallback if disabled
     full_cfg = C.ControllerConfig(**vars(cfg))
-    full_cfg.rate_limit_bps = 500_000.0
+    if not full_cfg.rate_limit_bps:
+        full_cfg.rate_limit_bps = 120_000.0
 
     srv = subprocess.Popen(["iperf3", "-s", "-p", str(args.port)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     rows = []

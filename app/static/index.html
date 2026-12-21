@@ -3,316 +3,541 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>EE353 — Buffer-Aware Adaptive Redundancy for LLM Token Streaming</title>
+  <title>LLM Token Streaming — Experiment Workbench (EE353)</title>
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <div class="logo-dot"></div>
-      <div>
-        <h1>Buffer-Aware Adaptive Redundancy</h1>
-        <p class="subtitle">LLM Token Streaming · EE353 Computer Networks</p>
+  <div id="loading-bar" class="loading-bar" aria-hidden="true"></div>
+
+  <header class="site-header">
+    <div class="shell">
+      <div class="header-top">
+        <div class="title-block">
+          <p class="kicker">EE353 · Technical Notebook · Commit <span id="hdr-commit">—</span></p>
+          <h1>LLM Token Streaming — Experiment Workbench</h1>
+        </div>
+        <div class="header-meta" id="meta-line">Loading experiment metadata…</div>
       </div>
-    </div>
-    <div class="header-right">
-      <span class="badge badge-ok" id="meta-badge">Loading metadata…</span>
-      <nav class="tabs" role="tablist">
-        <button class="tab active" data-tab="live" role="tab">1. Live Streaming Demo</button>
-        <button class="tab" data-tab="results" role="tab">2. Results &amp; Ablations</button>
-        <button class="tab" data-tab="sandbox" role="tab">3. Controller Sandbox</button>
+      <nav class="tab-bar" role="tablist" aria-label="Workbench sections">
+        <button class="tab-btn active" data-tab="live" role="tab" aria-selected="true">Live replay</button>
+        <button class="tab-btn" data-tab="results" role="tab" aria-selected="false">Experiment results</button>
+        <button class="tab-btn" data-tab="sandbox" role="tab" aria-selected="false">Controller sandbox</button>
       </nav>
     </div>
   </header>
 
-  <main class="container">
-    <!-- ==================== TAB 1: LIVE STREAMING DEMO ==================== -->
-    <section id="tab-live" class="tab-panel active">
-      <div class="card controls-card">
-        <div class="preset-row">
-          <span class="row-label">Demo Presets:</span>
-          <div id="preset-buttons" class="pill-group"></div>
+  <main class="shell main-content">
+    <div id="error-banner" class="error-banner" role="alert" hidden>
+      <span id="error-text"></span>
+      <button type="button" id="error-dismiss" class="btn btn-ghost btn-sm">Dismiss</button>
+    </div>
+
+    <!-- ==================== TAB 1: LIVE REPLAY ==================== -->
+    <section id="tab-live" class="tab-panel active" role="tabpanel">
+      <div class="toolbar">
+        <div class="preset-section">
+          <span class="field-label">Scenarios</span>
+          <div id="preset-buttons" class="preset-grid" role="group" aria-label="Demo scenarios"></div>
         </div>
-        <div class="controls-grid">
-          <label>
-            <span>Network Condition</span>
+
+        <div class="controls-row">
+          <label class="ctrl-field ctrl-grow">
+            <span class="field-label">Network condition</span>
             <select id="live-cond"></select>
           </label>
-          <label>
-            <span>Real Ollama Trace</span>
+          <label class="ctrl-field ctrl-grow">
+            <span class="field-label">Ollama trace</span>
             <select id="live-trace"></select>
           </label>
-          <label class="narrow">
-            <span>Seed</span>
+          <label class="ctrl-field ctrl-sm">
+            <span class="field-label">Seed</span>
             <input id="live-seed" type="number" value="1" min="0" max="99999">
           </label>
-          <label class="narrow">
-            <span>Playback</span>
+          <label class="ctrl-field ctrl-md">
+            <span class="field-label">Display mode (all 3)</span>
+            <select id="live-display-mode">
+              <option value="paced" selected>Paced (0.8×, 50 ms)</option>
+              <option value="raw">Raw (immediate)</option>
+            </select>
+          </label>
+          <label class="ctrl-field ctrl-sm">
+            <span class="field-label">k_max</span>
+            <select id="live-kmax">
+              <option value="10" selected>10 (spec)</option>
+              <option value="6">6 (tight)</option>
+            </select>
+          </label>
+          <label class="ctrl-field ctrl-sm">
+            <span class="field-label">Speed</span>
             <select id="live-speed">
-              <option value="0.5">0.5× (slow)</option>
-              <option value="1" selected>1.0× (real)</option>
-              <option value="2">2.0× (fast)</option>
+              <option value="0.5">0.5× slow</option>
+              <option value="1" selected>1.0× real</option>
+              <option value="2">2.0× fast</option>
             </select>
           </label>
-          <label class="narrow">
-            <span>Driver</span>
+          <label class="ctrl-field ctrl-md">
+            <span class="field-label">Driver</span>
             <select id="live-driver">
-              <option value="sim" selected>Virtual-Time Sim</option>
-              <option value="real">Real OS Sockets</option>
+              <option value="sim" selected>Virtual-time sim</option>
+              <option value="real">Loopback sockets</option>
+              <option value="real_linux" id="opt-real-linux">Real sockets (Linux)</option>
             </select>
           </label>
-          <div class="btn-group">
-            <button id="btn-run-live" class="btn btn-primary">Run &amp; Stream Live</button>
-            <button id="btn-pause-live" class="btn btn-secondary" disabled>Pause</button>
-            <button id="btn-jump-live" class="btn btn-secondary" disabled>Jump to End</button>
+        </div>
+
+        <div class="action-bar">
+          <div class="ctrl-actions">
+            <button type="button" id="btn-run-live" class="btn btn-primary">Run replay</button>
+            <button type="button" id="btn-pause-live" class="btn btn-secondary" disabled>Pause</button>
+            <button type="button" id="btn-jump-live" class="btn btn-secondary" disabled>End</button>
+          </div>
+          <div class="repro-actions">
+            <button type="button" id="btn-copy-repro" class="btn btn-secondary btn-sm">Copy reproduce command</button>
+            <span id="copy-status" class="copy-status" aria-live="polite"></span>
           </div>
         </div>
-        <div class="sim-info-bar" id="live-info-bar">
-          Select a preset or click <strong>Run &amp; Stream Live</strong> to replay real Ollama tokens side-by-side.
+
+        <div class="meta-strip" id="live-info-bar">
+          Select a scenario or click Run replay to inspect token delivery side-by-side.
         </div>
+        <div class="def-strip" id="live-stall-def"></div>
       </div>
 
-      <!-- 3 Side-by-Side Live LLM Chatboxes -->
-      <div class="stream-grid">
-        <!-- TCP -->
-        <article class="card stream-card stream-tcp" id="card-tcp">
-          <div class="stream-head">
+      <!-- Unified 3-column ruled reading sheet frame -->
+      <div class="sheet-frame" aria-label="Protocol comparison replay">
+        <article class="sheet-col" id="card-tcp">
+          <div class="sheet-head">
             <div>
-              <h2>TCP + SSE <span class="muted">(model)</span></h2>
-              <p class="stream-sub">In-order byte stream · Head-of-line blocking</p>
+              <h2>TCP + SSE <span class="sub-tag">model</span></h2>
+              <p class="sheet-desc">Ordered byte stream; head-of-line blocking</p>
             </div>
-            <span class="status-pill status-idle" id="status-tcp">IDLE</span>
+            <span class="status-label" id="status-tcp">Idle</span>
           </div>
-          <div class="token-box" id="box-tcp"><span class="placeholder">Waiting to start…</span></div>
-          <div class="metrics-strip">
-            <div class="metric-chip"><span>Stall %</span><strong id="m-tcp-stall">—</strong></div>
-            <div class="metric-chip"><span>Freezes</span><strong id="m-tcp-freezes">—</strong></div>
-            <div class="metric-chip"><span>Redundancy</span><strong id="m-tcp-red">—</strong></div>
-            <div class="metric-chip"><span>Wire B/tok</span><strong id="m-tcp-bytes">—</strong></div>
-            <div class="metric-chip"><span>TTFT</span><strong id="m-tcp-ttft">—</strong></div>
-            <div class="metric-chip"><span>Tokens</span><strong id="m-tcp-toks">—</strong></div>
+          <div class="meter-spacer" aria-hidden="true"></div>
+          <div class="token-sheet-wrap">
+            <div class="token-sheet" id="box-tcp"><span class="empty-inline">Waiting for replay data.</span></div>
           </div>
+          <div class="panel-summary" id="sum-tcp" hidden></div>
+          <table class="kv-table">
+            <tbody>
+              <tr><th>Stall ratio (%)</th><td id="m-tcp-stall">—</td></tr>
+              <tr><th>Stall events</th><td id="m-tcp-freezes">—</td></tr>
+              <tr><th>TTFT (ms)</th><td id="m-tcp-ttft">—</td></tr>
+              <tr><th>TTLT (s)</th><td id="m-tcp-ttlt">—</td></tr>
+              <tr><th>Extra copies / token</th><td id="m-tcp-red">—</td></tr>
+              <tr><th>Wire bytes / token</th><td id="m-tcp-bytes">—</td></tr>
+              <tr><th>Tokens displayed</th><td id="m-tcp-toks">—</td></tr>
+            </tbody>
+          </table>
         </article>
 
-        <!-- Eloquent -->
-        <article class="card stream-card stream-elo" id="card-eloquent">
-          <div class="stream-head">
+        <article class="sheet-col" id="card-eloquent">
+          <div class="sheet-head">
             <div>
-              <h2>Eloquent-style UDP</h2>
-              <p class="stream-sub">Always repeats unacked tokens (up to 10/pkt)</p>
+              <h2>Eloquent-style UDP <span class="sub-tag">cap 10</span></h2>
+              <p class="sheet-desc">Always repeats unacked tokens per packet</p>
             </div>
-            <span class="status-pill status-idle" id="status-eloquent">IDLE</span>
+            <span class="status-label" id="status-eloquent">Idle</span>
           </div>
-          <div class="token-box" id="box-eloquent"><span class="placeholder">Waiting to start…</span></div>
-          <div class="metrics-strip">
-            <div class="metric-chip"><span>Stall %</span><strong id="m-eloquent-stall">—</strong></div>
-            <div class="metric-chip"><span>Freezes</span><strong id="m-eloquent-freezes">—</strong></div>
-            <div class="metric-chip"><span>Redundancy</span><strong id="m-eloquent-red">—</strong></div>
-            <div class="metric-chip"><span>Wire B/tok</span><strong id="m-eloquent-bytes">—</strong></div>
-            <div class="metric-chip"><span>TTFT</span><strong id="m-eloquent-ttft">—</strong></div>
-            <div class="metric-chip"><span>Tokens</span><strong id="m-eloquent-toks">—</strong></div>
+          <div class="meter-spacer" aria-hidden="true"></div>
+          <div class="token-sheet-wrap">
+            <div class="token-sheet" id="box-eloquent"><span class="empty-inline">Waiting for replay data.</span></div>
           </div>
+          <div class="panel-summary" id="sum-eloquent" hidden></div>
+          <table class="kv-table">
+            <tbody>
+              <tr><th>Stall ratio (%)</th><td id="m-eloquent-stall">—</td></tr>
+              <tr><th>Stall events</th><td id="m-eloquent-freezes">—</td></tr>
+              <tr><th>TTFT (ms)</th><td id="m-eloquent-ttft">—</td></tr>
+              <tr><th>TTLT (s)</th><td id="m-eloquent-ttlt">—</td></tr>
+              <tr><th>Extra copies / token</th><td id="m-eloquent-red">—</td></tr>
+              <tr><th>Wire bytes / token</th><td id="m-eloquent-bytes">—</td></tr>
+              <tr><th>Tokens displayed</th><td id="m-eloquent-toks">—</td></tr>
+            </tbody>
+          </table>
         </article>
 
-        <!-- Full (Ours) -->
-        <article class="card stream-card stream-full" id="card-full">
-          <div class="stream-head">
+        <article class="sheet-col sheet-col-ours" id="card-full">
+          <div class="sheet-head">
             <div>
-              <h2>Full Adaptive + Paced <span class="tag-ours">OURS</span></h2>
-              <p class="stream-sub">5-rule controller + playout buffer + pacer</p>
+              <h2>Full adaptive <span class="sub-tag tag-ours">ours</span></h2>
+              <p class="sheet-desc" id="full-desc">5-rule controller, token bucket on</p>
             </div>
-            <span class="status-pill status-idle" id="status-full">IDLE</span>
+            <span class="status-label" id="status-full">Idle</span>
           </div>
-          <div class="live-meters">
-            <div class="meter">
-              <div class="meter-label"><span>Controller k(t)</span><strong id="meter-k-val">0 / 6</strong></div>
-              <div class="meter-track"><div class="meter-fill meter-k" id="meter-k-fill"></div></div>
+          <div class="meter-row">
+            <div class="meter-item">
+              <div class="meter-meta"><span id="meter-k-label">Window k(t)</span><strong id="meter-k-val">0 / 10</strong></div>
+              <div class="track"><div class="track-fill track-ours" id="meter-k-fill"></div></div>
             </div>
-            <div class="meter">
-              <div class="meter-label"><span>Playout Buffer</span><strong id="meter-buf-val">0 ms</strong></div>
-              <div class="meter-track meter-buf-track">
-                <div class="meter-fill meter-buf" id="meter-buf-fill"></div>
-                <div class="thr-mark thr-low" id="thr-low-mark" title="buf_low_ms"></div>
-                <div class="thr-mark thr-high" id="thr-high-mark" title="buf_high_ms"></div>
+            <div class="meter-item">
+              <div class="meter-meta"><span id="meter-buf-label">Playout buffer</span><strong id="meter-buf-val">0 ms</strong></div>
+              <div class="track">
+                <div class="track-fill track-ink" id="meter-buf-fill"></div>
+                <span class="track-tick" id="thr-low-mark" title="Buffer low threshold"></span>
+                <span class="track-tick" id="thr-high-mark" title="Buffer high threshold"></span>
               </div>
             </div>
           </div>
-          <div class="token-box" id="box-full"><span class="placeholder">Waiting to start…</span></div>
-          <div class="metrics-strip">
-            <div class="metric-chip"><span>Stall %</span><strong id="m-full-stall">—</strong></div>
-            <div class="metric-chip"><span>Freezes</span><strong id="m-full-freezes">—</strong></div>
-            <div class="metric-chip"><span>Redundancy</span><strong id="m-full-red">—</strong></div>
-            <div class="metric-chip"><span>Wire B/tok</span><strong id="m-full-bytes">—</strong></div>
-            <div class="metric-chip"><span>TTFT</span><strong id="m-full-ttft">—</strong></div>
-            <div class="metric-chip"><span>Tokens</span><strong id="m-full-toks">—</strong></div>
+          <div class="token-sheet-wrap">
+            <div class="token-sheet" id="box-full"><span class="empty-inline">Waiting for replay data.</span></div>
           </div>
+          <div class="panel-summary" id="sum-full" hidden></div>
+          <table class="kv-table">
+            <tbody>
+              <tr><th>Stall ratio (%)</th><td id="m-full-stall">—</td></tr>
+              <tr><th>Stall events</th><td id="m-full-freezes">—</td></tr>
+              <tr><th>TTFT (ms)</th><td id="m-full-ttft">—</td></tr>
+              <tr><th>TTLT (s)</th><td id="m-full-ttlt">—</td></tr>
+              <tr><th>Extra copies / token</th><td id="m-full-red">—</td></tr>
+              <tr><th>Wire bytes / token</th><td id="m-full-bytes">—</td></tr>
+              <tr><th>Tokens displayed</th><td id="m-full-toks">—</td></tr>
+            </tbody>
+          </table>
         </article>
       </div>
 
-      <!-- Synchronized Live Telemetry Canvas -->
-      <div class="card telemetry-card">
-        <div class="telemetry-head">
+      <!-- Synchronized Telemetry Figure (Lost-packet strip + k(t) + buffer) -->
+      <figure class="figure-block">
+        <figcaption class="figure-head">
           <div>
-            <h3>Synchronized Controller Telemetry — <code>k(t)</code>, Playout Buffer &amp; Loss Bursts</h3>
-            <p class="muted">Playhead sweeps live with token replay. Pink bars = dropped forward DATA packets.</p>
+            <strong>Figure 1.</strong> Lost-packet strip (top), redundancy window <code>k(t)</code> (red, left axis), and playout buffer level in ms (charcoal, right axis) for the full adaptive protocol.
           </div>
-          <div class="legend-inline">
-            <span class="leg leg-k">k(t)</span>
-            <span class="leg leg-buf">Buffer ms</span>
-            <span class="leg leg-loss">Dropped pkt</span>
-            <span class="leg leg-play">Playhead</span>
+          <div class="fig-tools">
+            <span class="fig-note" id="live-time-readout">t = 0.00 s</span>
+            <button type="button" class="btn btn-secondary btn-sm" id="dl-fig1-png">PNG</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="dl-fig1-csv">CSV</button>
           </div>
+        </figcaption>
+        <div class="canvas-frame">
+          <canvas id="telemetry-canvas" width="1200" height="290"></canvas>
         </div>
-        <canvas id="telemetry-canvas" width="1280" height="260"></canvas>
-      </div>
+        <p class="fig-caption" id="fig1-seed-note">Seed set: held-out / custom — updates per replay.</p>
+      </figure>
     </section>
 
-    <!-- ==================== TAB 2: RESULTS & ABLATIONS ==================== -->
-    <section id="tab-results" class="tab-panel">
-      <div class="kpi-grid" id="kpi-grid"></div>
+    <!-- ==================== TAB 2: EXPERIMENT RESULTS ==================== -->
+    <section id="tab-results" class="tab-panel" role="tabpanel">
+      <div class="def-strip def-strip-top" id="results-stall-def"></div>
 
-      <div class="card">
-        <div class="chart-head">
+      <div class="stat-band" id="kpi-band"></div>
+
+      <div class="note-box" id="kmax-note">
+        <strong>Headline cap &amp; spec defaults:</strong> Main experiments use PDF §4.4 spec defaults (<code>loss_floor = 0.5%</code>, <code>burst_mult = 1.5</code>, <code>buf = 150 / 400 ms</code>, <code>k_max = 10</code> matching Eloquent's 10-token cap, token-bucket limit <code>120 kbps</code> ON by default, shared pacer <code>0.8×</code> with <code>50 ms</code> pre-buffer). Both <code>full_k10</code> and <code>full_k6</code> are reported below for direct comparison. All numbers come from <strong>held-out seeds 0..29 (n = 30)</strong>, strictly disjoint from tuning seeds <strong>1000..1009</strong>.
+      </div>
+
+      <div class="charts-grid">
+        <figure class="figure-block">
+          <figcaption class="figure-head">
+            <div><strong>Figure 2.</strong> Stall ratio (%) vs. burst length (5% avg loss, RTT 50 ms, paced, n=30).</div>
+            <div class="fig-tools">
+              <button type="button" class="btn btn-secondary btn-sm" id="dl-fig2-png">PNG</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="dl-fig2-csv">CSV</button>
+            </div>
+          </figcaption>
+          <div class="canvas-frame">
+            <canvas id="burst-line-canvas" width="600" height="310"></canvas>
+          </div>
+          <p class="fig-caption">Numeric x-axis: x = 1 is independent Bernoulli 5%; x = 2, 4, 8 are Gilbert-Elliott mean burst lengths (pkts). Held-out seeds 0..29 (95% CI, slightly offset to reduce overlap).</p>
+        </figure>
+
+        <figure class="figure-block">
+          <figcaption class="figure-head">
+            <div><strong>Figure 3.</strong> Key conditions (dot-and-whisker, 95% CI).</div>
+            <div class="fig-tools">
+              <div class="segmented segmented-sm" id="fig3-mode-btns" role="group" aria-label="Display mode">
+                <button type="button" class="seg-btn active" data-mode="paced">Paced</button>
+                <button type="button" class="seg-btn" data-mode="raw">Raw</button>
+              </div>
+              <div class="segmented segmented-sm" id="fig3-scale-btns" role="group" aria-label="Y-axis scale">
+                <button type="button" class="seg-btn active" data-scale="sqrt">Sqrt</button>
+                <button type="button" class="seg-btn" data-scale="linear">Linear</button>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" id="dl-fig3-png">PNG</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="dl-fig3-csv">CSV</button>
+            </div>
+          </figcaption>
+          <div class="fig-subtools">
+            <div class="segmented segmented-sm" id="chart-metric-btns" role="group" aria-label="Comparison metric">
+              <button type="button" class="seg-btn active" data-metric="stall_ratio">Stall (%)</button>
+              <button type="button" class="seg-btn" data-metric="redundancy">Copies/tok</button>
+              <button type="button" class="seg-btn" data-metric="wire_bytes_per_token">Wire B/tok</button>
+              <button type="button" class="seg-btn" data-metric="ttft_s">TTFT (ms)</button>
+            </div>
+          </div>
+          <div class="canvas-frame">
+            <canvas id="results-bar-canvas" width="600" height="310"></canvas>
+          </div>
+          <p class="fig-caption">Sqrt scale keeps low 0–4% stall values legible alongside tall RTT 200 ms whiskers. Held-out seeds 0..29 (n = 30).</p>
+        </figure>
+      </div>
+
+      <!-- Dedicated Ablation Chart (Part 1, #3) -->
+      <figure class="figure-block section-block">
+        <figcaption class="figure-head">
+          <div><strong>Figure 4.</strong> Ablation study — isolating adaptive redundancy vs. shared playout pacing (conditions #6, #7, #10; 95% CI).</div>
+          <div class="fig-tools">
+            <button type="button" class="btn btn-secondary btn-sm" id="dl-fig4-png">PNG</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="dl-fig4-csv">CSV</button>
+          </div>
+        </figcaption>
+        <div class="canvas-frame">
+          <canvas id="ablation-canvas" width="1200" height="300"></canvas>
+        </div>
+        <p class="fig-caption">Held-out seeds 0..29 (n = 30, disjoint from tuning 1000..1009). Where 95% confidence intervals overlap, report "no clear difference".</p>
+      </figure>
+
+      <section class="section-block">
+        <div class="section-head section-head-row">
           <div>
-            <h3>Interactive Comparison — 30 Held-Out Seeds (95% CI Error Bars)</h3>
-            <p class="muted">Real Ollama medium traces · Tuned separately on disjoint seeds 1000..1009</p>
+            <h2>Table 1. Ablation study (mean ± 95% CI, TTFT, TTLT)</h2>
+            <p class="section-note">Eloquent-style (raw), Redundancy only (raw, adaptive), Pacing only (fixed k=4, paced), Full (k_max=10 spec), and Full (k_max=6).</p>
           </div>
-          <div class="metric-switcher" id="chart-metric-btns">
-            <button class="pill active" data-metric="stall_ratio">Stall Ratio %</button>
-            <button class="pill" data-metric="redundancy">Redundancy (r)</button>
-            <button class="pill" data-metric="wire_bytes_per_token">Wire B/tok</button>
-            <button class="pill" data-metric="ttft_s">TTFT (ms)</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="dl-tbl1-csv">Download CSV</button>
+        </div>
+        <div class="table-wrap"><table class="data-table" id="ablation-table"></table></div>
+      </section>
+
+      <section class="section-block">
+        <div class="section-head section-head-row">
+          <div>
+            <h2>Table 2. Full 11-condition summary (raw and paced)</h2>
+            <p class="section-note" id="summary-count">Loading rows…</p>
+          </div>
+          <div class="filter-bar">
+            <label class="ctrl-inline">
+              <span class="field-label">Mode</span>
+              <select id="summary-mode-filter">
+                <option value="all">Both</option>
+                <option value="paced" selected>Paced</option>
+                <option value="raw">Raw</option>
+              </select>
+            </label>
+            <label class="ctrl-inline">
+              <span class="field-label">Condition</span>
+              <select id="summary-filter">
+                <option value="all">All 11 conditions</option>
+              </select>
+            </label>
+            <label class="ctrl-inline">
+              <span class="field-label">Protocol</span>
+              <input id="summary-search" type="search" placeholder="e.g. full, tcp">
+            </label>
+            <button type="button" id="summary-reset" class="btn btn-ghost btn-sm">Clear</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="dl-tbl2-csv">Download CSV</button>
           </div>
         </div>
-        <canvas id="results-bar-canvas" width="1280" height="360"></canvas>
-      </div>
-
-      <div class="card">
-        <h3>Ablation Study (Isolating Adaptation vs Pacing)</h3>
-        <div class="table-wrap"><table id="ablation-table"></table></div>
-      </div>
-
-      <div class="card">
-        <div class="chart-head">
-          <h3>Full 11-Condition Summary Table (<code>phase3_summary.csv</code>)</h3>
-          <label class="inline-select">
-            <span>Filter condition:</span>
-            <select id="summary-filter">
-              <option value="all">All 11 conditions</option>
-            </select>
-          </label>
+        <div class="table-wrap">
+          <table class="data-table sortable" id="summary-table"></table>
+          <div id="summary-empty" class="empty-state" hidden>
+            No rows match the current filter. Adjust the mode, condition, or protocol search.
+            <button type="button" id="summary-empty-reset" class="btn btn-secondary btn-sm">Reset filters</button>
+          </div>
         </div>
-        <div class="table-wrap"><table id="summary-table"></table></div>
-      </div>
+      </section>
 
       <div class="two-col">
-        <div class="card">
-          <h3>Secondary Trace Lengths (Short &amp; Long, 10 Seeds)</h3>
-          <div class="table-wrap"><table id="secondary-table"></table></div>
-        </div>
-        <div class="card">
-          <h3>1 Mbps Link Budget / Fairness (<code>fairness_results.csv</code>)</h3>
-          <div class="table-wrap"><table id="fairness-table"></table></div>
-          <p class="muted small-note">Note: LLM streams use ~51–77 kbps (&lt;8% of 1 Mbps), leaving ~92–95% headroom for TCP. Raw Jain index reflects asymmetric demand, not starvation.</p>
-        </div>
+        <section class="section-block">
+          <div class="section-head section-head-row">
+            <div>
+              <h2>Table 3. Secondary trace lengths</h2>
+              <p class="section-note">Short (5) and long (6) real Ollama traces, held-out seeds 0..9.</p>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" id="dl-tbl3-csv">CSV</button>
+          </div>
+          <div class="table-wrap"><table class="data-table" id="secondary-table"></table></div>
+        </section>
+
+        <section class="section-block">
+          <div class="section-head section-head-row">
+            <div>
+              <h2>Table 4. 1 Mbps link budget and fairness</h2>
+              <p class="section-note">Raw Jain index reflects low LLM stream demand (&lt;80 kbps), not starvation.</p>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" id="dl-tbl4-csv">CSV</button>
+          </div>
+          <div class="table-wrap"><table class="data-table" id="fairness-table"></table></div>
+        </section>
       </div>
 
-      <div class="card" id="linux-card" style="display:none;">
-        <h3>Real Linux <code>tc netem</code> Validation (<code>linux_matrix_summary.csv</code>)</h3>
-        <div class="table-wrap"><table id="linux-table"></table></div>
-      </div>
+      <section class="section-block">
+        <div class="section-head section-head-row">
+          <div>
+            <h2>Table 5. Real Linux <code>tc netem</code> validation</h2>
+            <p class="section-note">Populated automatically when <code>results/linux_matrix_summary.csv</code> exists.</p>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" id="dl-tbl5-csv" hidden>CSV</button>
+        </div>
+        <div id="linux-empty" class="empty-state">
+          No real Linux <code>tc netem</code> run log found. On Ubuntu, run:
+          <code>python3 experiments/run_matrix.py --preset tonight --iface lo</code>
+        </div>
+        <div class="table-wrap" id="linux-wrap" hidden><table class="data-table" id="linux-table"></table></div>
+      </section>
 
-      <div class="card">
-        <h3>Generated Report Figures</h3>
+      <section class="section-block">
+        <div class="section-head">
+          <h2>Archived report figures</h2>
+          <p class="section-note">Generated directly from <code>results/phase3_*.csv</code>.</p>
+        </div>
         <div class="gallery-grid">
-          <figure>
-            <img src="/results/fig_k_over_time.png" alt="k over time plot">
-            <figcaption><code>fig_k_over_time.png</code> — Dynamic <code>k(t)</code>, buffer level, and delay vs ideal (GE 5% burst 8).</figcaption>
+          <figure class="img-fig">
+            <img src="/results/fig_k_over_time.png" alt="Controller k over time and buffer trace for condition 7">
+            <figcaption>
+              <span><code>fig_k_over_time.png</code></span>
+              <a class="dl-link" href="/results/fig_k_over_time.png" download>PNG</a>
+            </figcaption>
           </figure>
-          <figure>
-            <img src="/results/fig_burst_sweep.png" alt="burst sweep plot">
-            <figcaption><code>fig_burst_sweep.png</code> — Stall ratio &amp; redundancy across burst lengths 1, 2, 4, 8.</figcaption>
+          <figure class="img-fig">
+            <img src="/results/fig_burst_sweep.png" alt="Stall ratio and redundancy versus burst length">
+            <figcaption>
+              <span><code>fig_burst_sweep.png</code></span>
+              <a class="dl-link" href="/results/fig_burst_sweep.png" download>PNG</a>
+            </figcaption>
           </figure>
-          <figure>
-            <img src="/results/fig_phase3_comparison.png" alt="phase 3 comparison plot">
-            <figcaption><code>fig_phase3_comparison.png</code> — 6-protocol comparison with 95% CIs across key conditions.</figcaption>
+          <figure class="img-fig">
+            <img src="/results/fig_ablation.png" alt="Ablation study comparison chart">
+            <figcaption>
+              <span><code>fig_ablation.png</code></span>
+              <a class="dl-link" href="/results/fig_ablation.png" download>PNG</a>
+            </figcaption>
           </figure>
         </div>
-      </div>
+      </section>
     </section>
 
     <!-- ==================== TAB 3: CONTROLLER SANDBOX ==================== -->
-    <section id="tab-sandbox" class="tab-panel">
-      <div class="sandbox-layout">
-        <div class="card sandbox-controls">
-          <h3>Controller Parameters (5 Rules)</h3>
-          <div class="slider-group">
-            <label><span>Loss Floor (%) <strong id="lbl-lf">1.0%</strong></span>
-              <input id="sl-lf" type="range" min="0" max="5" step="0.1" value="1.0"></label>
-            <label><span>Burst Multiplier <strong id="lbl-bm">1.0×</strong></span>
-              <input id="sl-bm" type="range" min="0.5" max="3.0" step="0.1" value="1.0"></label>
-            <label><span>Buffer Low Threshold (ms) <strong id="lbl-bl">100 ms</strong></span>
-              <input id="sl-bl" type="range" min="0" max="400" step="25" value="100"></label>
-            <label><span>Buffer High Threshold (ms) <strong id="lbl-bh">300 ms</strong></span>
-              <input id="sl-bh" type="range" min="150" max="900" step="25" value="300"></label>
-            <label><span>Cap <code>k_max</code> <strong id="lbl-km">6</strong></span>
-              <input id="sl-km" type="range" min="0" max="9" step="1" value="6"></label>
-            <label><span>Token-Bucket Cap (kbps, 0 = off) <strong id="lbl-rl">0</strong></span>
-              <input id="sl-rl" type="range" min="0" max="200" step="10" value="0"></label>
-          </div>
+    <section id="tab-sandbox" class="tab-panel" role="tabpanel">
+      <div class="sandbox-grid">
+        <form id="sandbox-form" class="sandbox-form" novalidate>
+          <fieldset class="param-group">
+            <legend>Seed set discipline</legend>
+            <div class="segmented" id="sb-seedset-btns" role="group" aria-label="Seed set">
+              <button type="button" class="seg-btn active" data-seedset="tuning">Tuning (1000..1009)</button>
+              <button type="button" class="seg-btn" data-seedset="held_out">Held-out (0..29)</button>
+            </div>
+            <div id="sb-seed-warning" class="warn-banner" hidden>
+              Warning: you are inspecting <strong>held-out evaluation seeds (0..29)</strong>. Do not tune thresholds on these seeds — switch back to Tuning seeds (1000..1009) to avoid optimistic bias.
+            </div>
+          </fieldset>
 
-          <h3>Custom Network Path</h3>
-          <div class="slider-group">
-            <label><span>Loss Model</span>
+          <fieldset class="param-group">
+            <legend>Controller thresholds (spec §4.4)</legend>
+            <label class="slider-field">
+              <span class="slider-head"><span>Loss floor</span><output id="lbl-lf">0.5%</output></span>
+              <input id="sl-lf" type="range" min="0" max="5" step="0.1" value="0.5">
+            </label>
+            <label class="slider-field">
+              <span class="slider-head"><span>Burst multiplier</span><output id="lbl-bm">1.5×</output></span>
+              <input id="sl-bm" type="range" min="0.5" max="3.0" step="0.1" value="1.5">
+            </label>
+            <label class="slider-field">
+              <span class="slider-head"><span>Buffer low threshold</span><output id="lbl-bl">150 ms</output></span>
+              <input id="sl-bl" type="range" min="0" max="400" step="25" value="150">
+            </label>
+            <label class="slider-field">
+              <span class="slider-head"><span>Buffer high threshold</span><output id="lbl-bh">400 ms</output></span>
+              <input id="sl-bh" type="range" min="150" max="900" step="25" value="400">
+            </label>
+            <label class="slider-field">
+              <span class="slider-head"><span>Cap k_max</span><output id="lbl-km">10</output></span>
+              <input id="sl-km" type="range" min="0" max="10" step="1" value="10">
+            </label>
+            <label class="slider-field">
+              <span class="slider-head"><span>Token-bucket rate limit</span><output id="lbl-rl">120 kbps</output></span>
+              <input id="sl-rl" type="range" min="0" max="250" step="10" value="120">
+            </label>
+          </fieldset>
+
+          <fieldset class="param-group">
+            <legend>Custom network path</legend>
+            <label class="ctrl-field">
+              <span class="field-label">Loss model</span>
               <select id="sb-loss-model">
                 <option value="ge" selected>Gilbert-Elliott (bursty)</option>
-                <option value="bernoulli">Bernoulli (random)</option>
-                <option value="none">No Loss (clean)</option>
-              </select></label>
-            <label><span>Average Loss Rate <strong id="lbl-loss">5%</strong></span>
-              <input id="sl-loss" type="range" min="0" max="20" step="1" value="5"></label>
-            <label><span>Mean Burst Length (pkts) <strong id="lbl-burst">4</strong></span>
-              <input id="sl-burst" type="range" min="1" max="12" step="1" value="4"></label>
-            <label><span>Round-Trip Time <strong id="lbl-rtt">50 ms</strong></span>
-              <input id="sl-rtt" type="range" min="10" max="300" step="10" value="50"></label>
-            <label><span>Bandwidth <strong id="lbl-bw">10 Mbps</strong></span>
-              <input id="sl-bw" type="range" min="0.5" max="20" step="0.5" value="10"></label>
-            <div class="sb-mini-row">
-              <label><span>Trace</span><select id="sb-trace"></select></label>
-              <label class="narrow"><span>Seed</span><input id="sb-seed" type="number" value="1" min="0" max="99999"></label>
+                <option value="bernoulli">Bernoulli (independent)</option>
+                <option value="none">No loss (clean)</option>
+              </select>
+            </label>
+            <label class="slider-field">
+              <span class="slider-head"><span>Average loss rate</span><output id="lbl-loss">5%</output></span>
+              <input id="sl-loss" type="range" min="0" max="20" step="1" value="5">
+            </label>
+            <label class="slider-field">
+              <span class="slider-head"><span>Mean burst length</span><output id="lbl-burst">4 pkts</output></span>
+              <input id="sl-burst" type="range" min="1" max="12" step="1" value="4">
+            </label>
+            <label class="slider-field">
+              <span class="slider-head"><span>Round-trip time</span><output id="lbl-rtt">50 ms</output></span>
+              <input id="sl-rtt" type="range" min="10" max="300" step="10" value="50">
+            </label>
+            <label class="slider-field">
+              <span class="slider-head"><span>Link bandwidth</span><output id="lbl-bw">10.0 Mbps</output></span>
+              <input id="sl-bw" type="range" min="0.5" max="20" step="0.5" value="10">
+            </label>
+            <div class="sb-pair">
+              <label class="ctrl-field ctrl-grow">
+                <span class="field-label">Display mode</span>
+                <select id="sb-display-mode">
+                  <option value="paced" selected>Paced (0.8×, 50 ms)</option>
+                  <option value="raw">Raw (immediate)</option>
+                </select>
+              </label>
+              <label class="ctrl-field ctrl-sm">
+                <span class="field-label">Seed</span>
+                <input id="sb-seed" type="number" value="1000" min="0" max="99999">
+              </label>
             </div>
+            <label class="ctrl-field">
+              <span class="field-label">Ollama trace</span>
+              <select id="sb-trace"></select>
+            </label>
+          </fieldset>
+
+          <div class="sb-actions">
+            <button type="submit" id="btn-sb-run" class="btn btn-primary">Run experiment</button>
+            <button type="button" id="btn-sb-reset" class="btn btn-secondary">Reset to spec</button>
+            <button type="button" id="btn-sb-replay" class="btn btn-secondary" disabled>Open in live replay</button>
+          </div>
+        </form>
+
+        <div class="sandbox-out">
+          <div class="section-head">
+            <h2>Custom run comparison</h2>
+            <p class="section-note" id="sb-status">Not run yet.</p>
           </div>
 
-          <div class="btn-group vertical-gap">
-            <button id="btn-sb-run" class="btn btn-primary">Run Custom Experiment</button>
-            <button id="btn-sb-reset" class="btn btn-secondary">Reset to Tuned Config</button>
-            <button id="btn-sb-replay" class="btn btn-accent" disabled>Replay in Live Stream Tab</button>
+          <div id="sb-empty" class="empty-state">
+            Adjust controller thresholds or path parameters on the left and click <strong>Run experiment</strong> to compare TCP + SSE, Eloquent-style UDP, and your custom adaptive controller on identical display logic and seed.
           </div>
-        </div>
 
-        <div class="sandbox-output">
-          <div class="card">
-            <div class="chart-head">
-              <h3>Instant Comparison — TCP vs Eloquent vs Full (Custom)</h3>
-              <span class="muted" id="sb-status">Adjust sliders and click Run Custom Experiment.</span>
+          <div id="sb-results" hidden>
+            <div class="table-wrap">
+              <table class="data-table" id="sb-table"></table>
             </div>
-            <div class="sb-cards" id="sb-cards">
-              <div class="sb-metric-card border-tcp"><h4>TCP + SSE</h4><p class="big">—</p><span class="muted">Run to compare</span></div>
-              <div class="sb-metric-card border-elo"><h4>Eloquent-style</h4><p class="big">—</p><span class="muted">Run to compare</span></div>
-              <div class="sb-metric-card border-full"><h4>Full (Custom)</h4><p class="big">—</p><span class="muted">Run to compare</span></div>
-            </div>
-          </div>
-          <div class="card">
-            <h3>Sandbox Controller Telemetry — <code>k(t)</code> &amp; Playout Buffer</h3>
-            <canvas id="sandbox-canvas" width="900" height="320"></canvas>
+            <figure class="figure-block figure-gap">
+              <figcaption class="figure-head">
+                <div><strong>Custom telemetry.</strong> Dropped-packet strip, <code>k(t)</code>, and playout buffer (ms).</div>
+                <div class="fig-tools">
+                  <button type="button" class="btn btn-secondary btn-sm" id="dl-sb-png">PNG</button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="dl-sb-csv">CSV</button>
+                </div>
+              </figcaption>
+              <div class="canvas-frame">
+                <canvas id="sandbox-canvas" width="840" height="280"></canvas>
+              </div>
+              <p class="fig-caption" id="sb-seed-note"></p>
+            </figure>
           </div>
         </div>
       </div>
     </section>
   </main>
 
-  <footer class="footer">
-    Honest scope: Virtual-time TCP is a SACK+RTO model (no cwnd/CUBIC/BBR); Eloquent-style is our re-implementation (Li et al., arXiv:2401.12961); Andes QoE (Liu et al., arXiv:2404.16283); real Linux <code>tc netem</code> drivers live in <code>src/realrun.py</code> &amp; <code>src/tcp_sse.py</code>.
+  <footer class="site-footer">
+    <div class="shell">
+      Method notes: Simulator TCP is a SACK + RFC 6298 RTO model (no cwnd/CUBIC/BBR). Eloquent-style is a re-implementation of Li et al. (arXiv:2401.12961, 2024). Andes QoE and pacing follow Liu et al. (arXiv:2404.16283, 2024). Overlapping 95% confidence intervals are reported as "no clear difference".
+    </div>
   </footer>
 
   <script src="/static/app.js"></script>

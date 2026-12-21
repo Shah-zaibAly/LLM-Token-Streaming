@@ -284,5 +284,71 @@ class TestPhase3EndToEnd(unittest.TestCase):
         self.assertEqual(full["stall_ratio"], 0.0)
 
 
+class TestFairnessAndSpec(unittest.TestCase):
+    def test_shared_pacer_applied_to_all_protocols(self):
+        from pacer import pace_timeline
+        tr = make_trace(120, rate=40.0, seed=5)
+        cond = N.condition_by_id(1)  # clean, RTT 50 ms
+        cfg = C.ControllerConfig(prebuf_ms=50.0, display_rate_ratio=0.8)
+        raw_tcp = S.run_tcp(tr, cond, 5, paced=False, cfg=cfg).metrics()
+        paced_tcp = S.run_tcp(tr, cond, 5, paced=True, cfg=cfg).metrics()
+        paced_elo = S.run_udp_v2(tr, cond, 5, "eloquent", cfg=cfg, paced=True).metrics()
+        paced_full = S.run_udp_v2(tr, cond, 5, "full", cfg=cfg, paced=True).metrics()
+        # All three paced protocols get the identical +50 ms startup pre-buffer shift
+        self.assertAlmostEqual(paced_tcp["ttft_s"] - raw_tcp["ttft_s"], 0.050, delta=0.005)
+        self.assertAlmostEqual(paced_tcp["ttft_s"], paced_elo["ttft_s"], delta=0.005)
+        self.assertAlmostEqual(paced_tcp["ttft_s"], paced_full["ttft_s"], delta=0.005)
+        self.assertGreater(paced_full["peak_buffer_ms"], 0.0)
+
+        # Direct batch pacer check: jitter absorbed, underrun recorded accurately
+        pr = pace_timeline([0.0, 0.01, 0.02, 0.35], display_rate_tps=10.0, prebuf_ms=50.0)
+        self.assertAlmostEqual(pr.display_t[0], 0.05, delta=1e-6)
+        self.assertAlmostEqual(pr.display_t[1], 0.15, delta=1e-6)
+        self.assertAlmostEqual(pr.display_t[2], 0.25, delta=1e-6)
+        self.assertAlmostEqual(pr.display_t[3], 0.35, delta=1e-6)
+        self.assertEqual(pr.underrun_count, 0)
+
+    def test_stall_definition_ttlt_and_ci_overlap(self):
+        self.assertIn("200 ms", M.STALL_DEFINITION)
+        self.assertIn("10 ms", M.STALL_DEFINITION)
+        log = M.SessionLog(request_t=0.0, gen_t=[0.1, 0.2, 0.3], display_t=[0.15, 0.25, 0.85])
+        m = M.compute_metrics(log, M.ideal_from_trace(log.gen_t, 0.05))
+        self.assertAlmostEqual(m["ttft_s"], 0.15, delta=1e-6)
+        self.assertAlmostEqual(m["ttlt_s"], 0.85, delta=1e-6)
+        self.assertEqual(m["stall_count"], 1)
+        self.assertTrue(M.ci95_overlap(1.0, 0.5, 1.4, 0.2))
+        self.assertFalse(M.ci95_overlap(0.0, 0.2, 1.0, 0.2))
+
+    def test_k_max_handling_10_vs_6(self):
+        est = C.NetworkEstimator()
+        est.p_est = 0.2
+        est.b_est = 8.0
+        est.buffer_ms = 50.0
+        unacked = list(range(15))
+        c10 = C.AdaptiveController(C.ControllerConfig(k_max=10, max_tokens_per_pkt=10))
+        picked10, k10 = c10.select_tokens(est, unacked, 15)
+        self.assertEqual(k10, 9)           # 9 older + 1 newest = 10 total (matches Eloquent)
+        self.assertEqual(len(picked10), 10)
+        c6 = C.AdaptiveController(C.ControllerConfig(k_max=6, max_tokens_per_pkt=10))
+        picked6, k6 = c6.select_tokens(est, unacked, 15)
+        self.assertEqual(k6, 6)            # 6 older + 1 newest = 7 total
+        self.assertEqual(len(picked6), 7)
+
+    def test_default_config_matches_spec_and_bucket_on(self):
+        cfg = C.ControllerConfig()
+        self.assertAlmostEqual(cfg.loss_floor, 0.005)
+        self.assertAlmostEqual(cfg.burst_mult, 1.5)
+        self.assertAlmostEqual(cfg.buf_low_ms, 150.0)
+        self.assertAlmostEqual(cfg.buf_high_ms, 400.0)
+        self.assertEqual(cfg.k_max, 10)
+        self.assertIsNotNone(cfg.rate_limit_bps)
+        self.assertGreater(cfg.rate_limit_bps, 0)
+
+    def test_seed_sets_are_strictly_disjoint(self):
+        self.assertTrue(set(C.TUNING_SEEDS).isdisjoint(set(C.EVAL_SEEDS)))
+        self.assertEqual(set(C.TUNING_SEEDS), set(S.TUNING_SEEDS))
+        self.assertEqual(set(C.EVAL_SEEDS), set(S.EVAL_SEEDS))
+
+
 if __name__ == "__main__":
     unittest.main()
