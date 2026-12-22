@@ -13,6 +13,7 @@ import csv
 import json
 import math
 import mimetypes
+import os
 import subprocess
 import sys
 from http import HTTPStatus
@@ -40,10 +41,15 @@ import sim as S
 import tcp_sse
 import tokentrace as T
 
-IS_LINUX = sys.platform.startswith("linux")
+IS_HOSTED = bool(os.environ.get("VERCEL") or os.environ.get("RENDER"))
+IS_LINUX = sys.platform.startswith("linux") and not IS_HOSTED
 
 
 def _git_commit() -> str:
+    for env_key in ("VERCEL_GIT_COMMIT_SHA", "RENDER_GIT_COMMIT"):
+        val = os.environ.get(env_key, "").strip()
+        if val:
+            return val[:7]
     try:
         out = subprocess.check_output(
             ["git", "rev-parse", "--short", "HEAD"],
@@ -427,7 +433,7 @@ class AppHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
 
-        if path == "/" or path == "/index.html":
+        if path in ("/", "/index.html", "/api/index"):
             self._send_file(STATIC_DIR, "index.html")
             return
         if path.startswith("/static/"):
@@ -505,9 +511,13 @@ def create_server(host: str = "127.0.0.1", port: int = 8000) -> ThreadingHTTPSer
 
 
 def main() -> int:
+    env_port = os.environ.get("PORT")
+    default_host = "0.0.0.0" if env_port else "127.0.0.1"
+    default_port = int(env_port) if env_port else 8000
+
     ap = argparse.ArgumentParser(description="EE353 LLM Token Streaming Presentation Dashboard")
-    ap.add_argument("--host", default="127.0.0.1")
-    ap.add_argument("--port", type=int, default=8000)
+    ap.add_argument("--host", default=default_host)
+    ap.add_argument("--port", type=int, default=default_port)
     args = ap.parse_args()
 
     srv = create_server(args.host, args.port)

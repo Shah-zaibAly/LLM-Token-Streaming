@@ -137,6 +137,49 @@ class TestWebApp(unittest.TestCase):
         self.assertEqual(data["config"]["rate_limit_bps"], 40000.0)
         self.assertEqual(data["runs"]["full"]["metrics"]["delivered_fraction"], 1.0)
 
+    def test_vercel_and_render_deployment_entrypoints(self):
+        from http.server import ThreadingHTTPServer
+        from unittest import mock
+
+        from api.index import handler as vercel_handler
+
+        self.assertTrue(issubclass(vercel_handler, app_server.AppHandler))
+
+        # Verify Vercel handler serves /api/index, /static/app.js, and /api/meta
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), vercel_handler)
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            with self.opener.open(f"http://127.0.0.1:{port}/api/index", timeout=10) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertIn(b"LLM Token Streaming", resp.read())
+            with self.opener.open(f"http://127.0.0.1:{port}/api/meta", timeout=10) as resp:
+                self.assertEqual(resp.status, 200)
+                meta = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(len(meta["conditions"]), 11)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=3)
+
+        # Verify commit SHA env fallbacks for Vercel & Render
+        with mock.patch.dict(os.environ, {"VERCEL_GIT_COMMIT_SHA": "abcdef1234567890"}, clear=False):
+            self.assertEqual(app_server._git_commit(), "abcdef1")
+        with mock.patch.dict(os.environ, {"VERCEL_GIT_COMMIT_SHA": "", "RENDER_GIT_COMMIT": "1234567890abcdef"}, clear=False):
+            self.assertEqual(app_server._git_commit(), "1234567")
+
+        # Verify deployment manifests are well-formed
+        with open(os.path.join(ROOT, "vercel.json"), "r", encoding="utf-8") as f:
+            vcfg = json.load(f)
+        self.assertEqual(vcfg["rewrites"][0]["destination"], "/api/index")
+        self.assertIn("api/index.py", vcfg["functions"])
+
+        with open(os.path.join(ROOT, "render.yaml"), "r", encoding="utf-8") as f:
+            rcfg = f.read()
+        self.assertIn("app/server.py", rcfg)
+        self.assertIn("$PORT", rcfg)
+
 
 if __name__ == "__main__":
     unittest.main()
