@@ -1,9 +1,10 @@
 # Buffer-Aware Adaptive Redundancy for LLM Token Streaming
 
-**Course:** EE353 Computer Networks  
-**Team:** [Names and Roll Numbers]  
-**Date:** December 21, 2026  
-**Repository:** `src/`, `experiments/`, `configs/`, `app/`, `tests/` (72/72 tests passing)
+**Course:** Computer Networks  
+**Instructor:** Ali Hassan  
+**Team:** Muhammad Musa Bin Mansha (`546230`) · Shahzaib Ali (`576928`)  
+**Date:** December 26, 2026  
+**Repository:** `src/`, `experiments/`, `configs/`, `app/`, `tests/` (73/73 tests passing)
 
 ---
 
@@ -58,7 +59,7 @@ Default parameters live in `configs/spec_controller.json` (`k_max = 10`, `rate_l
 - **Simulator evaluation (`experiments/eval_phase3.py`):** `n = 30` held-out seeds (`0..29`), all 11 conditions x 8 protocols (`tcp`, `eloquent`, `fixed2`, `fixed4`, `fixed8`, `dup`, `full_k10`, `full_k6`) x both `raw` and `paced` display modes (5,280 runs, 100% delivered). Simulated TCP (`src/sim.py::run_tcp`) implements Linux-style TCP CUBIC with `IW10` byte-based `cwnd` (`MSS = 1460 B`), RFC 8312 cubic growth and `0.7x` multiplicative decrease, RFC 6675 SACK fast recovery, and RFC 5681 `cwnd = 1 MSS` RTO collapse with `tcp_collapse_retrans` and exponential backoff.
 - **Real Linux `tc netem` runs (`experiments/run_matrix.py`):** Ubuntu Linux (Python 3.12.3, kernel `tcp_cubic` and `tcp_bbr` loaded via `modprobe tcp_bbr`) on `lo` with `tc netem`, `n = 10` trials x 6 conditions (`[1, 4, 6, 7, 10, 11]`) x 5 protocols (`tcp_cubic`, `tcp_bbr`, `eloquent`, `fixed4`, `full` with `configs/spec_controller.json`) x both `raw` and `paced` modes (600 rows, 100% delivered).
 - **Fairness and packet captures:** `experiments/fairness_test.py` runs `iperf3` TCP CUBIC (`sum_received` throughput) alongside UDP token streams on Condition 11 (1 Mbps `tc netem`, 10 s). `experiments/capture_wireshark.sh` records `.pcap` files on Condition 6 with `tshark`.
-- **Tests:** All 72 unit, simulator, loopback-socket, and web-dashboard tests pass (`python3 -m unittest discover -s tests -v`).
+- **Tests:** All 73 unit, simulator, loopback-socket, and web-dashboard tests pass (`python3 -m unittest discover -s tests -v`).
 
 ---
 

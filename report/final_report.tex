@@ -1,0 +1,355 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=0.82in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{graphicx}
+\usepackage{subcaption}
+\usepackage{xcolor}
+\usepackage{colortbl}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+
+\definecolor{oursaccent}{HTML}{B83227}
+\definecolor{oursbg}{HTML}{FDF4F3}
+\definecolor{mutedtext}{HTML}{4A4842}
+
+\setlength{\parskip}{4pt}
+\setlength{\parindent}{0pt}
+\setlist[itemize]{nosep,leftmargin=1.4em,topsep=3pt}
+\setlist[enumerate]{nosep,leftmargin=1.6em,topsep=3pt}
+
+\title{%
+  {\small\color{oursaccent}\textbf{COMPUTER NETWORKS --- COURSE PROJECT REPORT}}\\[0.5em]
+  \textbf{\Large Buffer-Aware Adaptive Redundancy for LLM Token Streaming}%
+}
+
+\author{%
+  \textbf{Muhammad Musa Bin Mansha} (CMS:\ \texttt{546230}) \and
+  \textbf{Shahzaib Ali} (CMS:\ \texttt{576928})%
+}
+
+\date{December 26, 2026}
+
+\begin{document}
+\maketitle
+
+\begin{center}
+\small\color{mutedtext}
+\textbf{Course:} Computer Networks \quad|\quad
+\textbf{Instructor:} Ali Hassan \quad|\quad
+\textbf{Tests:} 73/73 passing (\texttt{tests/})\\
+\textbf{Repository:} \url{https://github.com/Shah-zaibAly/LLM-Token-Streaming}\\
+\textbf{Live Workbench:} \url{https://llm-token-streaming.vercel.app} \quad$\cdot$\quad
+\url{https://llm-token-streaming-main-production.up.railway.app}
+\end{center}
+
+\vspace{0.35em}
+\hrule
+\vspace{0.55em}
+
+\begin{abstract}
+Interactive large language model (LLM) applications stream responses token by token over TCP using Server-Sent Events (SSE). Because TCP delivers an ordered byte stream, a single lost segment delays every later token until the missing bytes are retransmitted (\emph{head-of-line blocking}), while bursty loss triggers TCP CUBIC congestion-window reductions and exponential retransmission timeouts. Prior work (\emph{Eloquent}, Li et al., 2024) streams tokens over UDP and piggybacks up to 10 unacknowledged tokens onto every outgoing packet, avoiding retransmission waits at the cost of always-on bandwidth waste ($5.46$ extra copies/token even on clean links).
+
+We design, implement, and evaluate a \textbf{5-rule buffer-aware adaptive redundancy protocol} paired with a \textbf{shared client-side playout pacer} ($0.8\times$ display rate, $50\text{ ms}$ pre-buffer) and a \textbf{120~kbps token-bucket rate limiter}. Every protocol---including TCP CUBIC + SSE and Eloquent-style UDP---is evaluated under identical display logic in both \textbf{raw} and \textbf{paced} modes using a unified stall definition, strictly disjoint tuning (\texttt{1000..1009}) and held-out evaluation (\texttt{0..29}, $n=30$) seeds, and $95\%$ confidence intervals. In virtual-time simulation with RFC~8312 TCP CUBIC ($5{,}280$ runs, $100\%$ delivered), our spec-default controller ($k_{\max}=10$, paced) cuts stall ratio below paced TCP CUBIC with non-overlapping $95\%$ CIs on four bursty-loss conditions (\#6: $0.00\%$ vs.\ $8.24\pm 7.77\%$; \#7: $0.45\pm 0.84\%$ vs.\ $20.62\pm 13.10\%$; \#8: $0.00\%$ vs.\ $8.75\pm 8.54\%$; \#11: $0.00\%$ vs.\ $8.25\pm 7.77\%$), while cutting redundancy $2\text{--}3.5\times$ below Eloquent everywhere ($0.00$ vs.\ $5.46$ clean; $2.67$ vs.\ $8.86$ at $200\text{ ms}$ RTT). On \textbf{real Ubuntu Linux sockets with \texttt{tc netem}} ($600$ runs, $n=10$ trials/cell across 6 conditions), \texttt{full (paced)} achieves \textbf{0.00~$\pm$~0.00\% stall across all 6 conditions} ($100\%$ delivered), outperforming real Linux TCP CUBIC on bursty and 1~Mbps bottleneck links (\#7 paced: $0.00\%$ vs.\ $16.52\pm 15.06\%$; \#11 paced: $0.00\%$ and $131\text{ ms}$ TTFT vs.\ $19.33\pm 18.45\%$ and $422\text{ ms}$) while allowing competing \texttt{iperf3} TCP CUBIC to retain \textbf{97.7\%} ($0.837\text{ Mbps}$) of its solo throughput at 1~Mbps.
+\end{abstract}
+
+% ============================================================================
+\section{Introduction}
+
+Interactive LLM applications stream responses token by token over TCP using Server-Sent Events (SSE). Because TCP delivers an ordered byte stream, a single lost segment delays every later token until the missing bytes are retransmitted (head-of-line blocking). Under bursty packet loss, TCP CUBIC also reduces its congestion window (\texttt{cwnd}) and can hit exponential retransmission timeouts, leaving the user watching frozen text for several seconds before a sudden burst of words appears.
+
+In this project we build and evaluate a UDP token-streaming protocol where the sender selects how many older unacknowledged tokens ($k$) to piggyback on each outgoing packet. The choice of $k$ depends on estimated forward loss rate $p$, mean burst length $b$, RTT, and the receiver's playout-buffer level. On the client side, a shared playout pacer releases contiguous tokens at a steady rate. We test whether this combination lowers stall ratios compared to TCP CUBIC under bursty loss, cuts bandwidth overhead compared to always-on Eloquent-style redundancy, and stays fair to competing TCP flows.
+
+% ============================================================================
+\section{Related Work}
+
+\begin{itemize}
+  \item \textbf{Eloquent} \cite{li2024eloquent}: Streams tokens over UDP and piggybacks unacknowledged tokens onto every new token packet, up to 10 tokens per packet. This avoids waiting for retransmissions on short drops, but sends extra copies even when the link is clean ($5.46$ extra copies/token) and degrades when loss bursts are long or RTT is high.
+  \item \textbf{Andes} \cite{liu2024andes}: Introduces a streaming QoE metric ($\text{QoE} = 1 - S_{\text{delay}} / S_{\text{whole}}$) and a client-side token pacer backed by a small playout buffer. Andes focuses on server-side scheduling contention rather than packet loss.
+  \item \textbf{QUIC Datagrams and Learned Control:} Unreliable QUIC datagrams \cite{rfc9221} offer a practical path to deploy application-level redundancy inside an encrypted, congestion-controlled transport. Learned bitrate controllers such as Pensieve \cite{mao2017pensieve} motivate replacing fixed thresholds with learned policies in future work.
+\end{itemize}
+
+% ============================================================================
+\section{System Design}
+
+\subsection{Architecture and Wire Format}
+To keep simulation and real-socket runs consistent, all protocol state lives in clock-injected Python modules shared identically by the discrete-event simulator (\texttt{src/sim.py}) and the Linux UDP socket driver (\texttt{src/realrun.py}):
+
+\begin{itemize}
+  \item \texttt{src/packet.py}: Binary wire format with three message types: \texttt{DATA} (16-byte header plus 3~bytes per token framing), \texttt{FEEDBACK} (43~bytes carrying cumulative ACK, highest sequence seen, receiver buffer level in ms, echoed send timestamp, and 64-bit token SACK and packet sequence masks), and \texttt{DONE} (7~bytes).
+  \item \texttt{src/controller.py}: Forward-path estimator (\texttt{NetworkEstimator}) and controllers (\texttt{Eloquent}, \texttt{Fixed($k$)}, \texttt{Dup}, \texttt{Adaptive}), configured through \texttt{ControllerConfig}.
+  \item \texttt{src/pacer.py}: Shared playout pacer (\texttt{pace\_timeline()}) that buffers token~0 for $50\text{ ms}$ and releases tokens at $0.8\times\texttt{trace\_rate}$. In \emph{paced} mode, the exact same pacer is applied to every protocol, including TCP, so transport effects are separated from pacing effects.
+  \item \texttt{src/receiver.py}: Token deduplication, in-order reassembly, periodic ($30\text{ ms}$) and event-triggered feedback (first packet, sequence gap, hole filled), and raw or paced display.
+  \item \texttt{src/sender.py}: Packet packing, a byte-level \texttt{TokenBucket} rate limiter ($120\text{ kbps}$ default in \texttt{configs/spec\_controller.json}), RTO tail-loss recovery, and per-packet logging of $k(t)$. When the token bucket binds, proactive repeats are dropped first, confirmed holes are preserved, and the newest token is never dropped.
+  \item \texttt{src/metrics.py}: Unified metric definitions shared across all experiments. A stall occurs on token $i \ge 1$ when $\texttt{display\_t}[i] - \texttt{display\_t}[i-1]$ exceeds $\max(\texttt{gen\_gap}_i, 200\text{ ms})$ by more than $10\text{ ms}$, subtracting any pause generated by the LLM itself. $\texttt{stall\_ratio}$ is total excess stalled time divided by $\texttt{display\_t}[-1] - \texttt{display\_t}[0]$. We also track time to first token (TTFT), time to last token (TTLT), redundancy (extra copies per token), wire bytes per token, and Andes QoE.
+  \item \texttt{app/server.py} \& \texttt{app/static/}: Zero-dependency interactive experiment workbench (Live Replay, Experiment Results, Controller Sandbox) deployed live on Vercel and Railway.
+\end{itemize}
+
+\textbf{Verified RTT-poisoning fix:} During testing, periodic feedback heartbeats originally re-echoed the last \texttt{DATA} packet's send timestamp, inflating \texttt{SRTT} and \texttt{RTTVAR} during burst gaps and triggering multi-second RTO backoffs across all UDP modes. Adding a \texttt{NO\_ECHO} sentinel (\texttt{0xFFFFFFFF}) on heartbeat and \texttt{DONE} feedback packets and sampling each send timestamp at most once fixed this behavior (\texttt{tests/test\_phase3.py::test\_periodic\_feedback\_does\_not\_poison\_rtt}).
+
+\subsection{Five-Rule Adaptive Controller}
+Default parameters live in \texttt{configs/spec\_controller.json} ($k_{\max}=10$, $\texttt{rate\_limit\_bps}=120\text{ kbps}$):
+
+\begin{enumerate}
+  \item \textbf{Path estimation:} From \texttt{seq\_recv\_mask} (immune to reverse-path feedback drops), the sender tracks a 64-packet sliding loss rate $p$ (EWMA-smoothed), mean consecutive drop burst length $b$ (including any open run), RFC~6298 \cite{rfc6298} \texttt{srtt}, and receiver \texttt{buffer\_ms}.
+  \item \textbf{Loss rule:} $k_{\text{loss}} = 0$ if $p < 0.005$; otherwise $k_{\text{loss}} = 1 + \lceil 1.5\,b \rceil$.
+  \item \textbf{Buffer scaling:} If $\texttt{buffer\_ms} > 400\text{ ms}$, halve $k$; if $\texttt{buffer\_ms} < 150\text{ ms}$, double $k$; otherwise keep $k_{\text{loss}}$. Buffer scaling is disabled in \emph{raw} (\texttt{redundancy\_only}) runs where no playout buffer exists.
+  \item \textbf{No duplicate work:} Already ACKed or SACKed tokens are never repeated. Confirmed holes ($< \texttt{highest\_seen}$) are packed earliest-first to clear head-of-line blocks, followed by recent unacknowledged tokens up to $k$.
+  \item \textbf{Cap and rate limit:} $k$ is capped at $\min(k_{\max}, \texttt{max\_tokens\_per\_pkt}-1)$ (9 older tokens plus the new token for $k_{\max}=10$), subject to the $120\text{ kbps}$ token bucket.
+\end{enumerate}
+
+% ============================================================================
+\section{Experimental Setup}
+
+\begin{itemize}
+  \item \textbf{LLM traces (\texttt{traces/}):} 17 real token-timing traces recorded locally from Ollama using \texttt{llama3.2:1b} ($\sim 86.6\text{ tok/s}$) and \texttt{qwen2.5:1.5b} ($\sim 98.7\text{ tok/s}$), faster than the 20--50~tok/s range typical of larger hosted models. One cold-start outlier (\texttt{qwen2.5-1.5b\_short\_0.json}) was excluded. Main runs use the 6 medium traces (300~tokens each); secondary runs use 5 short and 6 long traces.
+  \item \textbf{Network conditions (\texttt{src/netmodel.py}, \texttt{experiments/netem\_setup.sh}):} 11 conditions covering no loss (\#1), Bernoulli $1\%$, $3\%$, $5\%$ (\#2--\#4), Gilbert-Elliott $5\%$ loss with mean burst lengths 2, 4, and 8 (\#5--\#7), RTTs of 20, 100, and 200~ms at GE $5\%\,b=4$ (\#8--\#10), and a 1~Mbps bottleneck at GE $5\%\,b=4$ (\#11).
+  \item \textbf{Disjoint tuning (\texttt{experiments/tune\_controller.py}):} A 36-point grid over $\texttt{loss\_floor}\in\{0.005, 0.01\}$, $\texttt{burst\_mult}\in\{1.0, 1.5, 2.0\}$, $(\texttt{buf\_low}, \texttt{buf\_high})\in\{(100,300), (150,400), (200,500)\}$, and $k_{\max}\in\{6, 10\}$ with the $120\text{ kbps}$ limiter enabled, run strictly on tuning seeds \texttt{1000..1009} across conditions $[1,4,6,7,10,11]$ (\texttt{results/tuning\_grid.csv}). The lowest-stall feasible configuration (\texttt{configs/tuned\_controller.json}) chose $\texttt{loss\_floor}=0.01$, $\texttt{burst\_mult}=1.0$, $\texttt{buf}=100/300\text{ ms}$, $k_{\max}=6$ (tuning mean stall $0.018\%$, underrun $0.471\%$, redundancy $1.266$, $0$ shed packets). Both \texttt{full\_k10} (spec defaults, matching Eloquent's 10-token cap) and \texttt{full\_k6} are evaluated on separate held-out seeds.
+  \item \textbf{Simulator evaluation (\texttt{experiments/eval\_phase3.py}):} $n=30$ held-out seeds (\texttt{0..29}), all 11 conditions $\times$ 8 protocols (\texttt{tcp}, \texttt{eloquent}, \texttt{fixed2}, \texttt{fixed4}, \texttt{fixed8}, \texttt{dup}, \texttt{full\_k10}, \texttt{full\_k6}) $\times$ both \emph{raw} and \emph{paced} display modes ($5{,}280$ runs, $100\%$ delivered). Simulated TCP (\texttt{src/sim.py::run\_tcp}) implements Linux-style TCP CUBIC with \texttt{IW10} byte-based \texttt{cwnd} ($\text{MSS}=1460\text{ B}$), RFC~8312 \cite{rfc8312} cubic growth and $0.7\times$ multiplicative decrease, RFC~6675 SACK fast recovery, and RFC~5681 $\texttt{cwnd}=1\text{ MSS}$ RTO collapse with exponential backoff.
+  \item \textbf{Real Linux \texttt{tc netem} runs (\texttt{experiments/run\_matrix.py}):} Ubuntu Linux (Python 3.12.3, kernel \texttt{tcp\_cubic} and \texttt{tcp\_bbr} loaded via \texttt{modprobe tcp\_bbr}) on \texttt{lo} with \texttt{tc netem}, $n=10$ trials $\times$ 6 conditions ($[1,4,6,7,10,11]$) $\times$ 5 protocols (\texttt{tcp\_cubic}, \texttt{tcp\_bbr}, \texttt{eloquent}, \texttt{fixed4}, \texttt{full} using \texttt{configs/spec\_controller.json}) $\times$ both \emph{raw} and \emph{paced} modes ($600$ rows, $100\%$ delivered).
+  \item \textbf{Fairness, packet captures, and tests:} \texttt{experiments/fairness\_test.py} runs \texttt{iperf3} TCP CUBIC (\texttt{sum\_received}) alongside UDP streams on \#11 (1~Mbps \texttt{tc netem}, 10~s); \texttt{experiments/capture\_wireshark.sh} captures \texttt{.pcap} files on \#6 with \texttt{tshark}. All \textbf{73/73} unit, simulator, loopback-socket, and web-dashboard tests pass.
+\end{itemize}
+
+% ============================================================================
+\section{Results}
+
+\subsection{Virtual-Time Simulator ($n=30$ Held-Out Seeds \texttt{0..29}, $100\%$ Delivered)}
+
+Tables~\ref{tab:sim_raw} and \ref{tab:sim_paced} report $\text{mean stall ratio \%} \pm 95\%\text{ CI} \;/\; \text{extra copies per token}$ from \texttt{results/phase3\_summary.csv}.
+
+\begin{table}[htbp]
+\centering
+\caption{Virtual-time simulator in \textbf{Raw} mode (no playout pacer; held-out seeds \texttt{0..29}, $n=30$). Format: $\text{Stall\%}\pm\text{CI}\;/\;r$.}
+\label{tab:sim_raw}
+\scriptsize
+\setlength{\tabcolsep}{3.6pt}
+\begin{tabular}{@{}r l l l l l l l@{}}
+\toprule
+\# & Condition & TCP CUBIC (sim) & Eloquent-style & Fixed $k=4$ & Dup $2\times$ & \textbf{Full $k_{\max}=10$} & Full $k_{\max}=6$ \\
+\midrule
+1  & Clean, 50 ms       & 0.00$\pm$0.00 / r0.00   & 0.00$\pm$0.00 / r5.46 & 0.00$\pm$0.00 / r3.97  & 0.00$\pm$0.00 / r1.00  & \cellcolor{oursbg}\textbf{0.00$\pm$0.00 / r0.00} & 0.00$\pm$0.00 / r0.00 \\
+2  & Bern 1\%, 50 ms    & 0.26$\pm$0.27 / r0.01   & 0.00$\pm$0.00 / r5.47 & 0.00$\pm$0.00 / r3.97  & 0.00$\pm$0.00 / r1.06  & \cellcolor{oursbg}\textbf{0.00$\pm$0.00 / r1.45} & 0.00$\pm$0.00 / r1.45 \\
+3  & Bern 3\%, 50 ms    & 0.62$\pm$0.39 / r0.03   & 0.00$\pm$0.00 / r5.48 & 0.00$\pm$0.00 / r3.97  & 0.00$\pm$0.00 / r1.23  & \cellcolor{oursbg}\textbf{0.00$\pm$0.00 / r2.37} & 0.00$\pm$0.00 / r2.37 \\
+4  & Bern 5\%, 50 ms    & 1.56$\pm$0.84 / r0.06   & 0.00$\pm$0.00 / r5.49 & 0.00$\pm$0.00 / r3.97  & 0.00$\pm$0.00 / r1.28  & \cellcolor{oursbg}\textbf{0.00$\pm$0.00 / r2.77} & 0.00$\pm$0.00 / r2.77 \\
+5  & GE 5\% $b=2$       & 2.78$\pm$3.29 / r0.05   & 0.25$\pm$0.51 / r5.67 & 0.03$\pm$0.06 / r4.05  & 0.00$\pm$0.00 / r1.27  & \cellcolor{oursbg}\textbf{1.19$\pm$2.43 / r3.29} & 1.19$\pm$2.43 / r3.27 \\
+6  & GE 5\% $b=4$       & 11.14$\pm$9.33 / r0.10  & 1.54$\pm$2.83 / r5.73 & 1.34$\pm$2.51 / r3.99  & 0.53$\pm$0.45 / r1.25  & \cellcolor{oursbg}\textbf{0.11$\pm$0.21 / r3.27} & 0.11$\pm$0.21 / r3.13 \\
+7  & GE 5\% $b=8$       & 25.82$\pm$15.07 / r0.25 & 5.14$\pm$6.08 / r6.37 & 4.31$\pm$4.42 / r4.65  & 1.72$\pm$1.76 / r1.49  & \cellcolor{oursbg}\textbf{1.24$\pm$0.91 / r2.65} & 1.04$\pm$0.76 / r2.64 \\
+8  & GE 5\% $b=4$, 20 ms  & 10.17$\pm$9.85 / r0.10  & 0.84$\pm$1.46 / r3.12 & 0.55$\pm$0.97 / r2.91  & 0.85$\pm$0.92 / r1.07  & \cellcolor{oursbg}\textbf{0.08$\pm$0.16 / r1.91} & 0.08$\pm$0.16 / r1.89 \\
+9  & GE 5\% $b=4$, 100 ms & 4.61$\pm$5.23 / r0.10   & 2.33$\pm$4.18 / r8.80 & 3.69$\pm$3.50 / r3.99  & 3.33$\pm$2.77 / r1.20  & \cellcolor{oursbg}\textbf{1.33$\pm$1.98 / r4.06} & 1.32$\pm$1.97 / r3.26 \\
+10 & GE 5\% $b=4$, 200 ms & 10.28$\pm$5.04 / r0.19  & 3.10$\pm$5.08 / r8.94 & 12.03$\pm$5.39 / r3.99 & 16.46$\pm$4.94 / r1.13 & \cellcolor{oursbg}\textbf{5.92$\pm$3.99 / r3.96} & 6.13$\pm$3.98 / r3.15 \\
+11 & GE 5\% $b=4$, 1 Mbps & 11.05$\pm$9.35 / r0.09  & 1.55$\pm$2.84 / r5.82 & 1.35$\pm$2.53 / r3.99  & 0.59$\pm$0.45 / r1.23  & \cellcolor{oursbg}\textbf{0.12$\pm$0.22 / r3.35} & 0.12$\pm$0.21 / r3.20 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\caption{Virtual-time simulator in \textbf{Shared-Paced} mode ($0.8\times$ rate, $50\text{ ms}$ pre-buffer on every protocol; held-out seeds \texttt{0..29}, $n=30$). Format: $\text{Stall\%}\pm\text{CI}\;/\;r$.}
+\label{tab:sim_paced}
+\scriptsize
+\setlength{\tabcolsep}{3.6pt}
+\begin{tabular}{@{}r l l l l l l l@{}}
+\toprule
+\# & Condition & TCP CUBIC (paced) & Eloquent (paced) & Fixed $k=4$ (paced) & Dup $2\times$ (paced) & \textbf{Full $k_{\max}=10$ (paced)} & Full $k_{\max}=6$ (paced) \\
+\midrule
+1  & Clean, 50 ms       & 0.00$\pm$0.00 / r0.00   & 0.00$\pm$0.00 / r5.46 & 0.00$\pm$0.00 / r3.97 & 0.00$\pm$0.00 / r1.00 & \cellcolor{oursbg}\textbf{0.00$\pm$0.00 / r0.00} & 0.00$\pm$0.00 / r0.00 \\
+2  & Bern 1\%, 50 ms    & 0.00$\pm$0.00 / r0.01   & 0.00$\pm$0.00 / r5.47 & 0.00$\pm$0.00 / r3.97 & 0.00$\pm$0.00 / r1.06 & \cellcolor{oursbg}\textbf{0.00$\pm$0.00 / r0.93} & 0.00$\pm$0.00 / r0.93 \\
+3  & Bern 3\%, 50 ms    & 0.00$\pm$0.00 / r0.03   & 0.00$\pm$0.00 / r5.48 & 0.00$\pm$0.00 / r3.97 & 0.00$\pm$0.00 / r1.23 & \cellcolor{oursbg}\textbf{0.00$\pm$0.00 / r1.60} & 0.00$\pm$0.00 / r1.60 \\
+4  & Bern 5\%, 50 ms    & 0.05$\pm$0.08 / r0.06   & 0.00$\pm$0.00 / r5.49 & 0.00$\pm$0.00 / r3.97 & 0.00$\pm$0.00 / r1.28 & \cellcolor{oursbg}\textbf{0.00$\pm$0.00 / r1.92} & 0.00$\pm$0.00 / r1.92 \\
+5  & GE 5\% $b=2$       & 1.10$\pm$2.25 / r0.05   & 0.00$\pm$0.00 / r5.62 & 0.00$\pm$0.00 / r3.97 & 0.00$\pm$0.00 / r1.26 & \cellcolor{oursbg}\textbf{0.00$\pm$0.00 / r2.32} & 0.00$\pm$0.00 / r2.29 \\
+6  & GE 5\% $b=4$       & 8.24$\pm$7.77 / r0.10   & 0.90$\pm$1.84 / r5.73 & 0.70$\pm$1.44 / r3.99 & 0.00$\pm$0.00 / r1.23 & \cellcolor{oursbg}\textbf{0.00$\pm$0.00 / r2.51} & 0.00$\pm$0.00 / r2.43 \\
+7  & GE 5\% $b=8$       & 20.62$\pm$13.10 / r0.25 & 3.34$\pm$5.43 / r5.88 & 2.25$\pm$3.10 / r4.01 & 0.13$\pm$0.27 / r1.18 & \cellcolor{oursbg}\textbf{0.45$\pm$0.84 / r1.95} & 0.05$\pm$0.09 / r1.84 \\
+8  & GE 5\% $b=4$, 20 ms  & 8.75$\pm$8.54 / r0.10   & 0.06$\pm$0.12 / r3.12 & 0.00$\pm$0.00 / r2.83 & 0.00$\pm$0.00 / r1.07 & \cellcolor{oursbg}\textbf{0.00$\pm$0.00 / r1.69} & 0.00$\pm$0.00 / r1.68 \\
+9  & GE 5\% $b=4$, 100 ms & 2.78$\pm$4.12 / r0.10   & 1.73$\pm$3.55 / r8.80 & 1.41$\pm$2.64 / r3.99 & 1.15$\pm$1.82 / r1.19 & \cellcolor{oursbg}\textbf{0.37$\pm$0.76 / r2.79} & 0.37$\pm$0.76 / r2.45 \\
+10 & GE 5\% $b=4$, 200 ms & 2.32$\pm$3.83 / r0.19   & 2.28$\pm$4.67 / r8.86 & 4.10$\pm$4.55 / r3.99 & 5.83$\pm$4.21 / r1.13 & \cellcolor{oursbg}\textbf{1.81$\pm$3.41 / r2.67} & 1.81$\pm$3.41 / r2.39 \\
+11 & GE 5\% $b=4$, 1 Mbps & 8.25$\pm$7.77 / r0.09   & 0.91$\pm$1.86 / r5.82 & 0.72$\pm$1.47 / r3.99 & 0.00$\pm$0.00 / r1.23 & \cellcolor{oursbg}\textbf{0.00$\pm$0.00 / r2.53} & 0.00$\pm$0.00 / r2.45 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+  \centering
+  \begin{subfigure}[b]{0.49\textwidth}
+    \includegraphics[width=\linewidth]{figures/fig_burst_sweep.png}
+    \caption{Burst-length sweep ($5\%$ loss, RTT $50\text{ ms}$, $n=30$).}
+    \label{fig:burst}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.49\textwidth}
+    \includegraphics[width=\linewidth]{figures/fig_phase3_comparison.png}
+    \caption{Key-condition stall ratio and redundancy ($95\%$ CI).}
+    \label{fig:comp}
+  \end{subfigure}
+  \caption{Simulator comparison across burst lengths and key network conditions on held-out seeds \texttt{0..29} ($n=30$).}
+\end{figure}
+
+In raw mode, \texttt{full\_k10} lowers stall ratios below simulated TCP CUBIC with non-overlapping $95\%$ CIs on 6 conditions: \#3 ($0.00\%$ vs.\ $0.62\pm 0.39\%$), \#4 ($0.00\%$ vs.\ $1.56\pm 0.84\%$), \#6 ($0.11\pm 0.21\%$ vs.\ $11.14\pm 9.33\%$), \#7 ($1.24\pm 0.91\%$ vs.\ $25.82\pm 15.07\%$), \#8 ($0.08\pm 0.16\%$ vs.\ $10.17\pm 9.85\%$), and \#11 ($0.12\pm 0.22\%$ vs.\ $11.05\pm 9.35\%$). Even when TCP CUBIC receives the identical $0.8\times$ playout pacer, \texttt{full\_k10 (paced)} separates below \texttt{TCP CUBIC (paced)} with non-overlapping $95\%$ CIs on four bursty-loss conditions: \#6 ($0.00\%$ vs.\ $8.24\pm 7.77\%$), \#7 ($0.45\pm 0.84\%$ vs.\ $20.62\pm 13.10\%$), \#8 ($0.00\%$ vs.\ $8.75\pm 8.54\%$), and \#11 ($0.00\%$ vs.\ $8.25\pm 7.77\%$). On \#1--\#5, \#9, and \#10 against TCP, and on all conditions against \texttt{eloquent (paced)}, stall CIs overlap (\emph{no clear difference} in stall ratio). Against \texttt{eloquent}, \texttt{full\_k10} reduces redundancy $2\text{--}3.5\times$ with non-overlapping CIs on every condition ($0.00$ vs.\ $5.46$ clean; $2.51$ vs.\ $5.73$ on \#6; $1.95$ vs.\ $5.88$ on \#7; $2.67$ vs.\ $8.86$ on \#10).
+
+\subsection{Burst-Length Sweep and Ablation Study}
+Holding loss at $5\%$ and RTT at $50\text{ ms}$ while sweeping $b\in\{1\text{ (Bern)}, 2, 4, 8\}$ (Figure~\ref{fig:burst}), \texttt{TCP CUBIC (paced)} climbs from $0.05\%$ ($b=1$) to $20.62\pm 13.10\%$ ($b=8$), while \texttt{full\_k10 (paced)} stays at $0.00\text{--}0.45\%$ (\texttt{full\_k6}: $0.00\text{--}0.05\%$) with redundancy $1.92\text{--}2.51$.
+
+Table~\ref{tab:ablation} and Figure~\ref{fig:ablation} isolate adaptive redundancy vs.\ shared playout pacing on held-out seeds \texttt{0..29} ($n=30$). Neither half suffices alone: without pacing (\emph{Redundancy only}), reducing $k$ below Eloquent's 9 leaves high-RTT bursts exposed ($5.92\pm 3.99\%$ stall on \#10); without adaptation (\emph{Pacing only}, $k=4$), overhead stays stuck at $r=3.97\text{--}4.01$ even on clean links. Combining both cuts redundancy further through buffer halving (\#6: $r=3.27\rightarrow 2.51$; \#10: $r=3.96\rightarrow 2.67$) while keeping mean stalls lowest (stall CIs overlap across ablation modes on \#6, \#7, \#10, and \#11).
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.92\linewidth]{figures/fig_ablation.png}
+  \caption{Ablation study isolating adaptive redundancy vs.\ shared playout pacing on conditions \#6, \#7, and \#10 (held-out seeds \texttt{0..29}, $n=30$, $95\%$ CI).}
+  \label{fig:ablation}
+\end{figure}
+
+\begin{table}[htbp]
+\centering
+\caption{Complete ablation study (\texttt{results/phase3\_ablation.csv}, held-out seeds \texttt{0..29}, $n=30$). Format: $\text{Stall\%}\pm\text{CI}\;/\;r$.}
+\label{tab:ablation}
+\scriptsize
+\setlength{\tabcolsep}{3.4pt}
+\begin{tabular}{@{}l c c l l l l l l@{}}
+\toprule
+Mode & Adapt. & Pace & c1 (clean) & c4 (Bern 5\%) & c6 (GE $b=4$) & c7 (GE $b=8$) & c10 (RTT 200) & c11 (1 Mbps) \\
+\midrule
+Eloquent (\texttt{raw}) & No & No & 0.00$\pm$0.00 / r5.46 & 0.00$\pm$0.00 / r5.49 & 1.54$\pm$2.83 / r5.73 & 5.14$\pm$6.08 / r6.37 & 3.10$\pm$5.08 / r8.94 & 1.55$\pm$2.84 / r5.82 \\
+Redundancy only & Yes & No & 0.00$\pm$0.00 / r0.00 & 0.00$\pm$0.00 / r2.77 & 0.11$\pm$0.21 / r3.27 & 1.24$\pm$0.91 / r2.65 & 5.92$\pm$3.99 / r3.96 & 0.12$\pm$0.22 / r3.35 \\
+Pacing only ($k=4$) & No & Yes & 0.00$\pm$0.00 / r3.97 & 0.00$\pm$0.00 / r3.97 & 0.70$\pm$1.44 / r3.99 & 2.25$\pm$3.10 / r4.01 & 4.10$\pm$4.55 / r3.99 & 0.72$\pm$1.47 / r3.99 \\
+\rowcolor{oursbg}\textbf{Full spec ($k_{\max}=10$)} & \textbf{Yes} & \textbf{Yes} & \textbf{0.00$\pm$0.00 / r0.00} & \textbf{0.00$\pm$0.00 / r1.92} & \textbf{0.00$\pm$0.00 / r2.51} & \textbf{0.45$\pm$0.84 / r1.95} & \textbf{1.81$\pm$3.41 / r2.67} & \textbf{0.00$\pm$0.00 / r2.53} \\
+Full tuned ($k_{\max}=6$) & Yes & Yes & 0.00$\pm$0.00 / r0.00 & 0.00$\pm$0.00 / r1.92 & 0.00$\pm$0.00 / r2.43 & 0.05$\pm$0.09 / r1.84 & 1.81$\pm$3.41 / r2.39 & 0.00$\pm$0.00 / r2.45 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Dynamic Controller Behavior and Secondary Trace Lengths}
+
+On Condition~\#7 (GE $5\%$, $b=8$, RTT $50\text{ ms}$, seed~1, paced; Figure~\ref{fig:ktime}), $k(t)$ rises right after packet drops appear on the loss strip, steps down toward $0$ once the playout buffer passes $400\text{ ms}$ and the loss window clears, and jumps again when a later burst arrives while the playout buffer absorbs the gap without underrunning.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.88\linewidth]{figures/fig_k_over_time.png}
+  \caption{Controller trace over time on Condition~\#7 (GE $5\%$ burst~8, RTT $50\text{ ms}$, seed~1, paced): dropped-packet strip, redundancy window $k(t)$, and playout buffer level.}
+  \label{fig:ktime}
+\end{figure}
+
+Across secondary trace lengths (\texttt{results/secondary\_lengths\_summary.csv}, $n=10$, seeds \texttt{0..9}): on \textbf{short traces} (5 files), both TCP CUBIC and \texttt{full\_k10} show $0.00\pm 0.00\%$ mid-stream stall on \#6 and \#7 (\texttt{full\_k10} uses $r=1.64\text{--}1.79$ vs.\ Eloquent $r=5.48$ on \#6); on \textbf{long traces} (6 files), TCP CUBIC stalls $12.90\pm 18.73\%$ raw / $6.15\pm 9.27\%$ paced on \#6 and $25.97\pm 25.67\%$ raw / $15.05\pm 20.63\%$ paced on \#7, compared to \texttt{full\_k10} at $0.30\pm 0.67\%$ raw / $0.00\pm 0.00\%$ paced ($r=2.47$) on \#6 and $0.59\pm 0.51\%$ raw / $0.00\pm 0.00\%$ paced ($r=2.15$ vs.\ Eloquent $5.84$) on \#7.
+
+\subsection{Real Linux \texttt{tc netem} Socket Validation ($n=10$, $100\%$ Delivered)}
+\label{sec:linux}
+
+Tables~\ref{tab:linux_raw} and \ref{tab:linux_paced} summarize real Ubuntu Linux kernel measurements (\texttt{results/linux\_matrix\_summary.csv}, 6 conditions $\times$ 5 protocols $\times$ raw/paced $= 600$ runs, $100\%$ delivered).
+
+\begin{table}[htbp]
+\centering
+\caption{Real Ubuntu Linux \texttt{tc netem} sockets in \textbf{Raw} mode ($n=10$ trials/cell, $100\%$ delivered). Format: $\text{Stall\%}\pm\text{CI}\;/\;r$.}
+\label{tab:linux_raw}
+\scriptsize
+\setlength{\tabcolsep}{4.2pt}
+\begin{tabular}{@{}r l l l l l l@{}}
+\toprule
+\# & Condition & TCP CUBIC (raw) & TCP BBR (raw) & Eloquent (raw) & Fixed $k=4$ (raw) & \textbf{Full $k_{\max}=10$ (raw)} \\
+\midrule
+1  & Clean, 50 ms       & 0.00$\pm$0.00 / r0.00   & 0.00$\pm$0.00 / r0.00   & 0.00$\pm$0.00 / r5.46  & 0.00$\pm$0.00 / r3.97   & \cellcolor{oursbg}\textbf{0.00$\pm$0.00 / r0.00} \\
+4  & Bern 5\%, 50 ms    & 0.63$\pm$0.96 / r0.04   & 0.00$\pm$0.00 / r0.04   & 0.00$\pm$0.00 / r5.53  & 0.00$\pm$0.00 / r3.97   & \cellcolor{oursbg}\textbf{0.00$\pm$0.00 / r2.83} \\
+6  & GE 5\% $b=4$       & 26.17$\pm$21.01 / r0.02 & 0.13$\pm$0.28 / r0.02   & 0.00$\pm$0.00 / r5.69  & 0.06$\pm$0.14 / r3.98   & \cellcolor{oursbg}\textbf{0.00$\pm$0.00 / r3.35} \\
+7  & GE 5\% $b=8$       & 33.18$\pm$28.62 / r0.01 & 6.43$\pm$7.35 / r0.01   & 0.00$\pm$0.00 / r5.71  & 0.41$\pm$0.92 / r4.06   & \cellcolor{oursbg}\textbf{0.87$\pm$1.96 / r2.23} \\
+10 & GE 5\% $b=4$, 200 ms & 5.93$\pm$1.61 / r0.01   & 12.58$\pm$10.49 / r0.02 & 0.98$\pm$1.02 / r8.86  & 6.09$\pm$4.49 / r3.97   & \cellcolor{oursbg}\textbf{4.27$\pm$2.27 / r3.44} \\
+11 & GE 5\% $b=4$, 1 Mbps & 37.78$\pm$22.44 / r0.02 & 14.03$\pm$10.26 / r0.02 & 18.51$\pm$8.17 / r7.16 & 29.44$\pm$17.07 / r3.99 & \cellcolor{oursbg}\textbf{18.49$\pm$7.55 / r2.86} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\caption{Real Ubuntu Linux \texttt{tc netem} sockets in \textbf{Shared-Paced} mode ($0.8\times$ rate, $50\text{ ms}$ pre-buffer; $n=10$ trials/cell, $100\%$ delivered). Format: $\text{Stall\%}\pm\text{CI}\;/\;r$.}
+\label{tab:linux_paced}
+\scriptsize
+\setlength{\tabcolsep}{4.2pt}
+\begin{tabular}{@{}r l l l l l l@{}}
+\toprule
+\# & Condition & TCP CUBIC (paced) & TCP BBR (paced) & Eloquent (paced) & Fixed $k=4$ (paced) & \textbf{Full $k_{\max}=10$ (paced)} \\
+\midrule
+1  & Clean, 50 ms       & 0.00$\pm$0.00 / r0.00   & 0.00$\pm$0.00 / r0.00 & 0.00$\pm$0.00 / r5.46 & 0.00$\pm$0.00 / r3.97 & \cellcolor{oursbg}\textbf{0.00$\pm$0.00 / r0.00} \\
+4  & Bern 5\%, 50 ms    & 0.00$\pm$0.00 / r0.04   & 0.00$\pm$0.00 / r0.04 & 0.00$\pm$0.00 / r5.53 & 0.00$\pm$0.00 / r3.97 & \cellcolor{oursbg}\textbf{0.00$\pm$0.00 / r1.74} \\
+6  & GE 5\% $b=4$       & 14.60$\pm$15.65 / r0.02 & 0.00$\pm$0.00 / r0.02 & 0.00$\pm$0.00 / r5.69 & 0.00$\pm$0.00 / r3.98 & \cellcolor{oursbg}\textbf{0.00$\pm$0.00 / r2.11} \\
+7  & GE 5\% $b=8$       & 16.52$\pm$15.06 / r0.01 & 1.58$\pm$2.43 / r0.01 & 0.00$\pm$0.00 / r5.71 & 0.00$\pm$0.00 / r4.06 & \cellcolor{oursbg}\textbf{0.00$\pm$0.00 / r2.15} \\
+10 & GE 5\% $b=4$, 200 ms & 0.16$\pm$0.36 / r0.01   & 3.33$\pm$7.04 / r0.02 & 0.00$\pm$0.00 / r8.86 & 1.07$\pm$1.65 / r3.97 & \cellcolor{oursbg}\textbf{0.00$\pm$0.00 / r2.48} \\
+11 & GE 5\% $b=4$, 1 Mbps & 19.33$\pm$18.45 / r0.02 & 2.26$\pm$3.68 / r0.02 & 1.55$\pm$2.92 / r7.16 & 5.82$\pm$6.89 / r3.99 & \cellcolor{oursbg}\textbf{0.00$\pm$0.00 / r2.34} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{enumerate}
+  \item \textbf{Simulator--Linux agreement:} Measured UDP redundancy matches simulation closely across all 6 conditions (\#1: Eloquent $5.46$ real vs.\ $5.46$ sim, Full $0.00$ vs.\ $0.00$; \#6: Eloquent $5.69$ vs.\ $5.73$, Full paced $2.11$ vs.\ $2.51$; \#10: Eloquent $8.86$ vs.\ $8.86$, Full paced $2.48$ vs.\ $2.67$). Simulated TCP CUBIC stalls also track real Linux CUBIC with overlapping $95\%$ CIs on every condition (\#7 paced: $20.62\pm 13.10\%$ sim vs.\ $16.52\pm 15.06\%$ Linux; \#6 paced: $8.24\pm 7.77\%$ sim vs.\ $14.60\pm 15.65\%$ Linux).
+  \item \textbf{Comparison against Linux TCP CUBIC:} \texttt{full (paced)} achieved \textbf{0.00~$\pm$~0.00\% stall across all 6 Linux conditions} and separated below \texttt{tcp\_cubic} with non-overlapping $95\%$ CIs on \#6 raw ($0.00\%$ vs.\ $26.17\pm 21.01\%$), \#7 raw ($0.87\pm 1.96\%$ vs.\ $33.18\pm 28.62\%$), \#7 paced ($0.00\%$ vs.\ $16.52\pm 15.06\%$), and \#11 paced ($0.00\%$ vs.\ $19.33\pm 18.45\%$). On \#11 paced, \texttt{full} also delivered a $131\text{ ms}$ TTFT vs.\ $422\text{ ms}$ for \texttt{tcp\_cubic}.
+  \item \textbf{Comparison against Linux TCP BBR and Eloquent:} \texttt{tcp\_bbr} avoids CUBIC's worst burst backoffs (\#11 paced: $2.26\pm 3.68\%$ stall, overlapping \texttt{full}'s CI, though with $899\text{ ms}$ TTFT vs.\ $131\text{ ms}$ for \texttt{full}). On \#10 raw, \texttt{eloquent (raw)} ($0.98\pm 1.02\%$, $r=8.86$) beats \texttt{full (raw)} ($4.27\pm 2.27\%$, $r=3.44$), confirming that reducing $k$ without pacing leaves high-RTT bursts exposed; adding pacing drops \texttt{full} to $0.00\pm 0.00\%$ at $3.6\times$ lower redundancy ($r=2.48$ vs.\ $8.86$).
+  \item \textbf{Packet captures (\texttt{tshark}, Condition~\#6, \texttt{llama3.2-1b\_medium\_0.json}):} \texttt{results/capture\_tcp.pcap} captured a real TCP CUBIC + SSE stream stalling $21.97\%$ ($\text{jitter}=59.0\text{ ms}$, $85.0\text{ B/tok}$) with 2 TCP retransmission frames (\texttt{Seq=1224}, \texttt{Seq=1326}). \texttt{results/capture\_full.pcap} captured Full Adaptive UDP stalling $0.00\%$ ($\text{underrun}=0.00\%$, $\text{TTFT}=93.7\text{ ms}$, $r=1.90$, $68.2\text{ B/tok}$, $\text{QoE}_{\text{paced}}=0.978$) across 431 UDP frames.
+\end{enumerate}
+
+% ============================================================================
+\section{Fairness and Overhead}
+
+\begin{itemize}
+  \item \textbf{Wire-byte overhead:} \texttt{Full} lowers bytes per token relative to \texttt{Eloquent-style} in both simulation ($52.0$ vs.\ $95.8\text{ B/tok}$ on clean \#1; $74.0$ vs.\ $124.1\text{ B/tok}$ on \#10 paced) and real Linux sockets ($52.0$ vs.\ $96.0\text{ B/tok}$ on \#1; $72.6$ vs.\ $123.7\text{ B/tok}$ on \#10 paced; $72.1$ vs.\ $111.5\text{ B/tok}$ on \#11 paced).
+  \item \textbf{Competing TCP CUBIC test (\texttt{iperf3}, Condition~\#11, 1~Mbps \texttt{tc netem}, 10~s, \texttt{results/fairness\_results.csv}):}
+    \begin{itemize}
+      \item TCP CUBIC solo: $0.856\text{ Mbps}$.
+      \item With \texttt{full} ($120\text{ kbps}$ cap): TCP $0.837\text{ Mbps}$ (\textbf{97.7\% retained}), UDP $0.028\text{ Mbps}$, raw Jain index $0.5331$.
+      \item With \texttt{eloquent}: TCP $0.811\text{ Mbps}$ ($94.7\%$ retained), UDP $0.053\text{ Mbps}$, raw Jain index $0.5645$.
+    \end{itemize}
+    Because a single LLM stream uses only $\sim 28\text{--}55\text{ kbps}$ on a 1~Mbps link, the raw Jain index ($\sim 0.53\text{--}0.56$) reflects asymmetric low demand rather than TCP starvation.
+\end{itemize}
+
+% ============================================================================
+\section{Limitations}
+
+\begin{enumerate}
+  \item \textbf{Simulator scope:} \texttt{src/sim.py::run\_tcp} models RFC~8312 CUBIC, SACK recovery, and $\texttt{cwnd}=1\text{ MSS}$ RTO collapse, matching real Linux CUBIC closely, but does not model Linux TLP/RACK or BBR; real kernel CUBIC and BBR results come from our Linux \texttt{tc netem} runs.
+  \item \textbf{Overlapping confidence intervals:} In both simulation and Linux runs, \texttt{full (paced)} overlaps \texttt{eloquent (paced)} and Linux \texttt{tcp\_bbr (paced)} in stall ratio (\emph{no clear difference} in stall ratio; the clear gain over Eloquent is $2\text{--}3.6\times$ lower redundancy, and over BBR is lower 1~Mbps TTFT). On \#1--\#5, \#9, and \#10 in paced mode, \texttt{full} and TCP CUBIC also overlap.
+  \item \textbf{Eloquent baseline:} Re-implemented from Li et al.~\cite{li2024eloquent} (up to 10 tokens/pkt, earliest unacknowledged first), not taken from the authors' private codebase.
+  \item \textbf{Trace rates and excluded file:} Local $1\text{B}/1.5\text{B}$ models emit $\sim 87\text{--}99\text{ tok/s}$, faster than typical large-model cloud serving; \texttt{qwen2.5-1.5b\_short\_0.json} was removed due to a cold-start pause.
+  \item \textbf{Pacing latency cost:} Pacing at $0.8\times\texttt{trace\_rate}$ with a $50\text{ ms}$ pre-buffer adds $+50\text{ ms}$ to TTFT ($107.4$ vs.\ $57.4\text{ ms}$ clean in sim; $111$ vs.\ $60\text{ ms}$ on Linux) and extends TTLT ($4.16$ vs.\ $3.30\text{ s}$ clean), lowering raw-timeline QoE ($0.79\text{--}0.82$) while paced QoE stays $0.93\text{--}0.98$.
+  \item \textbf{Emulated network:} All experiments run over \texttt{netmodel} or \texttt{tc netem} on loopback rather than live Wi-Fi or cellular links.
+\end{enumerate}
+
+% ============================================================================
+\section{Conclusion and Future Work}
+
+Combining a 5-rule buffer-aware redundancy controller with a shared client playout pacer (\texttt{configs/spec\_controller.json}) achieved \textbf{0.00~$\pm$~0.00\% stall across all 6 tested Linux \texttt{tc netem} conditions} ($n=10$, $100\%$ delivered). It beat real Linux TCP CUBIC on bursty and bottleneck links (\#6 raw, \#7 raw/paced, \#11 paced) with non-overlapping $95\%$ CIs, cut extra token copies $2\text{--}3.6\times$ compared to Eloquent-style UDP ($0.00$ vs.\ $5.46$ clean; $2.48$ vs.\ $8.86$ at RTT $200\text{ ms}$), and allowed competing \texttt{iperf3} TCP CUBIC to retain $97.7\%$ of its solo throughput at 1~Mbps. Natural next steps include XOR or Reed-Solomon parity FEC, porting the wire format onto QUIC datagrams \cite{rfc9221}, live mobile network trials, and learned RL controllers \cite{mao2017pensieve}.
+
+% ============================================================================
+\begin{thebibliography}{9}
+
+\bibitem{li2024eloquent}
+H.~Li, Y.~Liu, Y.~Cheng, S.~Ray, K.~Du, and J.~Jiang,
+``Eloquent: A More Robust Transmission Scheme for LLM Token Streaming,''
+\emph{arXiv preprint arXiv:2401.12961}, 2024.
+
+\bibitem{liu2024andes}
+J.~Liu, J.-W.~Chung, Z.~Wu, F.~Lai, M.~Lee, and M.~Chowdhury,
+``Andes: Defining and Enhancing Quality-of-Experience in LLM-Serving Systems,''
+\emph{arXiv preprint arXiv:2404.16283}, 2024.
+
+\bibitem{rfc9221}
+T.~Pauly, E.~Kinnear, and D.~Schinazi,
+``An Unreliable Datagram Extension to QUIC,''
+IETF RFC~9221, 2022.
+
+\bibitem{mao2017pensieve}
+H.~Mao, R.~Netravali, and M.~Alizadeh,
+``Neural Adaptive Video Streaming with Pensieve,''
+in \emph{Proc.\ ACM SIGCOMM}, 2017.
+
+\bibitem{rfc6298}
+V.~Paxson, M.~Allman, J.~Chu, and M.~Sargent,
+``Computing TCP's Retransmission Timer,''
+IETF RFC~6298, 2011.
+
+\bibitem{rfc8312}
+I.~Rhee, L.~Xu, S.~Ha, A.~Zimmermann, L.~Eggert, and R.~Scheffenegger,
+``CUBIC for Fast Long-Distance Networks,''
+IETF RFC~8312, 2018.
+
+\end{thebibliography}
+
+\end{document}
