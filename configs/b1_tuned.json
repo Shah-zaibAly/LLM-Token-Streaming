@@ -19,6 +19,8 @@
   "rate_limit_bps": 120000.0,
   "bucket_burst_bytes": 1024,
   "fixed_k": 4,
+  "rtt_safe_mult": 2.5,
+  "rtt_high_ms": 100.0,
   "_b1_tuning_meta": {
     "winner_name": "b1_k4_m25_r100",
     "rtt_safe_mult": 2.5,

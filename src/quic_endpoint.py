@@ -165,19 +165,25 @@ def _try_configure_quic_cc(quic_conn, requested_cc: str) -> str:
             def __getattr__(self, name):
                 return getattr(self._inner, name)
 
-            def on_packet_sent(self, packet):
-                self._inner.on_packet_sent(packet)
+            def _call_inner(self, method_name: str, kw: dict, pos: tuple):
+                fn = getattr(self._inner, method_name, None)
+                if fn is None:
+                    return None
+                try:
+                    return fn(**kw)
+                except TypeError:
+                    return fn(*pos)
+
+            def on_packet_sent(self, packet=None):
+                self._call_inner("on_packet_sent", {"packet": packet}, (packet,))
                 self.bytes_in_flight = self._inner.bytes_in_flight
 
-            def on_packets_acked(self, packets, now=None):
-                self._inner.on_packets_acked(packets)
-                self.bytes_in_flight = self._inner.bytes_in_flight
+            def _update_bbr_cwnd(self, acked_bytes: int, now=None) -> None:
                 t_now = time.monotonic() if now is None else float(now)
                 rtt = getattr(loss, "_rtt_latest", None) or getattr(loss, "_rtt_smoothed", None)
                 if rtt and rtt > 0:
                     self._min_rtt = min(self._min_rtt, float(rtt))
-                b = sum(getattr(p, "sent_bytes", 0) for p in packets)
-                self._acked_bytes += b
+                self._acked_bytes += acked_bytes
                 if self._window_start is None:
                     self._window_start = t_now
                 dt = t_now - self._window_start
@@ -191,7 +197,18 @@ def _try_configure_quic_cc(quic_conn, requested_cc: str) -> str:
                 self.congestion_window = max(10 * 1200, int(2.0 * bdp))
                 self._inner.congestion_window = self.congestion_window
 
-            def on_packets_lost(self, packets, now):
+            def on_packet_acked(self, *, now: float, packet) -> None:
+                self._call_inner("on_packet_acked", {"now": now, "packet": packet}, (packet,))
+                self.bytes_in_flight = self._inner.bytes_in_flight
+                self._update_bbr_cwnd(getattr(packet, "sent_bytes", 0), now=now)
+
+            def on_packets_acked(self, packets, now=None):
+                self._call_inner("on_packets_acked", {"packets": packets}, (packets,))
+                self.bytes_in_flight = self._inner.bytes_in_flight
+                b = sum(getattr(p, "sent_bytes", 0) for p in packets)
+                self._update_bbr_cwnd(b, now=now)
+
+            def on_packets_lost(self, packets=(), now=0.0):
                 # BBR does not halve cwnd on isolated packet loss; only update in-flight
                 for p in packets:
                     if getattr(p, "in_flight", False):
@@ -201,14 +218,30 @@ def _try_configure_quic_cc(quic_conn, requested_cc: str) -> str:
                 self.bytes_in_flight = self._inner.bytes_in_flight
                 self._inner.congestion_window = self.congestion_window
 
-            def on_rtt_measurement(self, latest_rtt, now=None):
-                if latest_rtt and latest_rtt > 0:
-                    self._min_rtt = min(self._min_rtt, float(latest_rtt))
+            def on_packets_expired(self, *, packets) -> None:
+                self._call_inner("on_packets_expired", {"packets": packets}, (packets,))
+                self.bytes_in_flight = self._inner.bytes_in_flight
+
+            def on_persistent_congestion(self) -> None:
+                # Keep at least 4 MSS floor under persistent congestion
+                self.congestion_window = max(4 * 1200, self.congestion_window // 2)
+                self._inner.congestion_window = self.congestion_window
+
+            def on_rtt_measurement(self, latest_rtt=None, now=None, rtt=None):
+                val = rtt if rtt is not None else latest_rtt
+                if val and val > 0:
+                    self._min_rtt = min(self._min_rtt, float(val))
                 if hasattr(self._inner, "on_rtt_measurement"):
                     try:
-                        self._inner.on_rtt_measurement(latest_rtt, now)
+                        self._inner.on_rtt_measurement(now=now if now is not None else time.monotonic(), rtt=val)
                     except TypeError:
-                        self._inner.on_rtt_measurement(latest_rtt)
+                        try:
+                            self._inner.on_rtt_measurement(val, now)
+                        except TypeError:
+                            self._inner.on_rtt_measurement(val)
+
+            def update_max_datagram_size(self, *, max_datagram_size: int) -> None:
+                self._call_inner("update_max_datagram_size", {"max_datagram_size": max_datagram_size}, (max_datagram_size,))
 
         loss._cc = _AioquicBBRProxy(cc)
         return "bbr_aioquic"
@@ -233,7 +266,7 @@ async def _run_quic_server_async(args: argparse.Namespace) -> int:
     try:
         from aioquic.asyncio import QuicConnectionProtocol, serve
         from aioquic.quic.configuration import QuicConfiguration
-        from aioquic.quic.events import HandshakeCompleted, StreamDataReceived
+        from aioquic.quic.events import ConnectionTerminated, HandshakeCompleted, StreamDataReceived
     except ImportError as exc:
         _write_json(
             args.out,
@@ -274,10 +307,13 @@ async def _run_quic_server_async(args: argparse.Namespace) -> int:
                 super().__init__(*p_args, **p_kwargs)
                 self._req_buf = b""
                 self._streaming = False
+                self._closed_evt = asyncio.Event()
 
             def quic_event_received(self, event) -> None:
                 if isinstance(event, HandshakeCompleted):
                     srv_stats["cc_applied"] = _try_configure_quic_cc(self._quic, args.cc)
+                elif isinstance(event, ConnectionTerminated):
+                    self._closed_evt.set()
                 elif isinstance(event, StreamDataReceived) and not self._streaming:
                     self._req_buf += event.data
                     if b"\n" in self._req_buf:
@@ -306,8 +342,17 @@ async def _run_quic_server_async(args: argparse.Namespace) -> int:
                     self._quic.send_stream_data(stream_id, done_frame, end_stream=True)
                     self.transmit()
                     app_bytes += len(done_frame)
-                    # Allow final ACKs/retransmissions to drain briefly
-                    await asyncio.sleep(0.25)
+                    # Wait for client to close connection (or touch --cli-done-file once it has all tokens)
+                    # so tail retransmissions always complete while dropped CONNECTION_CLOSE never stalls exit.
+                    deadline = time.perf_counter() + 20.0
+                    cli_done_p = Path(args.cli_done_file) if args.cli_done_file else None
+                    while not self._closed_evt.is_set() and time.perf_counter() < deadline:
+                        if cli_done_p is not None and cli_done_p.exists():
+                            break
+                        try:
+                            await asyncio.wait_for(self._closed_evt.wait(), timeout=0.05)
+                        except asyncio.TimeoutError:
+                            pass
                 except Exception as exc:
                     srv_stats["error"] = str(exc)
                 finally:
@@ -426,6 +471,7 @@ def main() -> int:
     ap.add_argument("--timeout-s", type=float, default=45.0)
     ap.add_argument("--start-mono", type=float, default=None)
     ap.add_argument("--ready-file", default=None)
+    ap.add_argument("--cli-done-file", default=None)
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
 

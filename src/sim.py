@@ -770,6 +770,7 @@ V2_MODES = {
     "pacing_only",
     "full",
     "b1",
+    "b1_tuned",
 }
 
 
@@ -790,7 +791,7 @@ def _make_v2_controller_and_pacing(mode: str, cfg: ControllerConfig, paced_overr
         paced_eff = True if paced_override is None else bool(paced_override)
         # In raw mode there is no playout buffer, so buffer scaling is off
         ctrl, default_paced = AdaptiveController(cfg, buffer_aware=paced_eff), paced_eff
-    elif mode == "b1":
+    elif mode in ("b1", "b1_tuned"):
         paced_eff = True if paced_override is None else bool(paced_override)
         ctrl, default_paced = RevisedAdaptiveController(cfg, buffer_aware=paced_eff), paced_eff
     else:

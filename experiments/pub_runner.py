@@ -466,7 +466,7 @@ def _append_rows_fsync(csv_path: Path, rows: List[Dict[str, Any]]) -> None:
 
 
 def _is_buffer_aware(proto: str) -> bool:
-    return proto in ("full", "b1")
+    return proto in ("full", "b1", "b1_tuned")
 
 
 def _run_stage_a4(workers: int, trials: int, cfg_path: Path) -> None:
@@ -760,9 +760,9 @@ def summarize_all() -> None:
             w.writeheader()
             w.writerows(summ)
 
-        # Paired Wilcoxon + Holm tests: full (and b1 if present) vs every baseline
+        # Paired Wilcoxon + Holm tests: full (and b1/b1_tuned if present) vs every baseline
         paired_report: Dict[str, Any] = {}
-        for anchor in ("full", "b1"):
+        for anchor in ("full", "b1", "b1_tuned"):
             comps = []
             for cid in sorted({k[0] for k in grp}):
                 for dm in ("raw", "paced"):
@@ -911,19 +911,29 @@ def print_status(trials: int) -> None:
     a1a2_tot = len(TIER1_CONDS) * len(A1_A2_PROTOS) * 2 * trials
     b1_done = sum(1 for k in m_keys if k[0] == "B1")
     b1_tot = len(TIER1_CONDS) * 2 * trials
+    b1t_done = sum(1 for k in m_keys if k[0] == "B1_TUNED")
+    b1t_tot = len(TIER1_CONDS) * 2 * trials
+    a3_done = 0
+    a3_csv = OUT_DIR / "a3_quic_runs.csv"
+    if a3_csv.exists():
+        with open(a3_csv, "r", newline="", encoding="utf-8") as fh:
+            a3_done = sum(1 for r in csv.DictReader(fh) if not r.get("error"))
+    a3_tot = len(TIER1_CONDS) * 2 * 2 * trials
     d1_done = len(_load_done_keys(OUT_DIR / "d1_d2_rates_runs.csv"))
     d1_tot = len(D1_CONDS) * len(D1_RATES) * len(D1_PROTOS) * 2 * trials
     print("=== Publication Tier 1 Progress (results_pub/) ===")
-    print(f"  A4   (#11 raw mismatch) : {a4_done:4d} / {a4_tot:4d} ({100*a4_done/max(1,a4_tot):5.1f}%)")
-    print(f"  A1A2 (8 protos, n={trials})  : {a1a2_done:4d} / {a1a2_tot:4d} ({100*a1a2_done/max(1,a1a2_tot):5.1f}%)")
-    print(f"  B1   (revised ctrl)     : {b1_done:4d} / {b1_tot:4d} ({100*b1_done/max(1,b1_tot):5.1f}%)")
-    print(f"  D1D2 (20/35/50+online)  : {d1_done:4d} / {d1_tot:4d} ({100*d1_done/max(1,d1_tot):5.1f}%)")
+    print(f"  A4       (#11 raw mismatch) : {a4_done:4d} / {a4_tot:4d} ({100*a4_done/max(1,a4_tot):5.1f}%)")
+    print(f"  A1A2     (8 protos, n={trials})  : {a1a2_done:4d} / {a1a2_tot:4d} ({100*a1a2_done/max(1,a1a2_tot):5.1f}%)")
+    print(f"  A3       (QUIC CUBIC/BBR)   : {a3_done:4d} / {a3_tot:4d} ({100*a3_done/max(1,a3_tot):5.1f}%)")
+    print(f"  B1       (default ctrl)     : {b1_done:4d} / {b1_tot:4d} ({100*b1_done/max(1,b1_tot):5.1f}%)")
+    print(f"  B1_TUNED (k4,m2.5,r100)     : {b1t_done:4d} / {b1t_tot:4d} ({100*b1t_done/max(1,b1t_tot):5.1f}%)")
+    print(f"  D1D2     (20/35/50+online)  : {d1_done:4d} / {d1_tot:4d} ({100*d1_done/max(1,d1_tot):5.1f}%)")
 
 
 def main() -> int:
     _install_signal_handlers()
     ap = argparse.ArgumentParser()
-    ap.add_argument("--stage", choices=["a4", "a1_a2", "b1", "d1_d2", "all"], default=None)
+    ap.add_argument("--stage", choices=["a4", "a1_a2", "b1", "b1_tuned", "d1_d2", "all"], default=None)
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--trials", type=int, default=30)
     ap.add_argument("--conds", nargs="*", type=int, default=None)
@@ -973,6 +983,21 @@ def main() -> int:
                 trials=args.trials,
                 workers=args.workers,
                 cfg_path=cfg_path,
+                csv_path=OUT_DIR / "tier1_matrix_runs.csv",
+                shaper=args.shaper,
+                limit=args.limit,
+            )
+            summarize_all()
+
+        if args.stage in ("b1_tuned", "all") and not STOP_EVENT.is_set():
+            tuned_cfg_path = ROOT / "configs" / "b1_tuned.json"
+            _run_matrix_stage(
+                exp_tag="B1_TUNED",
+                protos=["b1_tuned"],
+                conds=args.conds or TIER1_CONDS,
+                trials=args.trials,
+                workers=args.workers,
+                cfg_path=tuned_cfg_path,
                 csv_path=OUT_DIR / "tier1_matrix_runs.csv",
                 shaper=args.shaper,
                 limit=args.limit,

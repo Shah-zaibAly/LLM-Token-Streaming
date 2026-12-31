@@ -50,6 +50,9 @@ class ControllerConfig:
     bucket_burst_bytes: int = 1024
     # Fixed k used by pacing_only ablation mode
     fixed_k: int = 4
+    # B1 revised controller RTT-normalized buffer runway parameters
+    rtt_safe_mult: float = 3.0
+    rtt_high_ms: float = 100.0
 
     def to_json(self, path) -> None:
         p = Path(path)
@@ -361,13 +364,13 @@ class RevisedAdaptiveController(BaseController):
         self,
         cfg: Optional[ControllerConfig] = None,
         buffer_aware: bool = True,
-        rtt_safe_mult: float = 3.0,
-        rtt_high_ms: float = 100.0,
+        rtt_safe_mult: Optional[float] = None,
+        rtt_high_ms: Optional[float] = None,
     ):
         self.cfg = cfg or ControllerConfig()
         self.buffer_aware = buffer_aware
-        self.rtt_safe_mult = rtt_safe_mult
-        self.rtt_high_ms = rtt_high_ms
+        self.rtt_safe_mult = self.cfg.rtt_safe_mult if rtt_safe_mult is None else float(rtt_safe_mult)
+        self.rtt_high_ms = self.cfg.rtt_high_ms if rtt_high_ms is None else float(rtt_high_ms)
         self.k_cap = min(self.cfg.k_max, self.cfg.max_tokens_per_pkt - 1)
         self.name = "b1" if buffer_aware else "b1_raw"
         self._last_hole_seq: dict[int, int] = {}

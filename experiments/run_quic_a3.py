@@ -19,6 +19,7 @@ import argparse
 import csv
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -56,6 +57,11 @@ FIELDNAMES = [
 ]
 
 _CSV_LOCK = threading.Lock()
+_STOP_EVENT = threading.Event()
+
+
+def _sudo_prefix() -> List[str]:
+    return [] if os.geteuid() == 0 else ["sudo", "-n"]
 
 
 def _load_completed(csv_path: Path) -> Set[Tuple[str, int, str, str, int]]:
@@ -106,20 +112,24 @@ def _run_one_quic_trial(
     trial: int,
     trace_path: Path,
     transport: str,
+    shaper: str,
+    limit: int,
     cfg: C.ControllerConfig,
 ) -> List[Dict[str, Any]]:
     cond = N.condition_by_id(cond_id)
     tr = T.load_trace(trace_path)
     cc = "bbr" if protocol == "quic_bbr" else "cubic"
-    port = 21000 + (worker_id * 500) + ((cond_id * 37 + trial) % 450)
-    link_cfg = f"{transport}_netem_1000"
+    # Unique port per (worker, cond, proto, trial) to avoid cross-trial stale UDP collisions
+    proto_off = 200 if protocol == "quic_bbr" else 0
+    port = 21000 + (worker_id * 1000) + proto_off + ((cond_id * 31 + trial) % 190)
+    link_cfg = f"{transport}_{shaper}_{limit}"
 
     if transport == "veth":
-        ns_srv = f"llm_srv_{worker_id}"
-        ns_cli = f"llm_cli_{worker_id}"
-        srv_ip = f"10.200.{worker_id}.1"
-        srv_prefix = ["sudo", "ip", "netns", "exec", ns_srv]
-        cli_prefix = ["sudo", "ip", "netns", "exec", ns_cli]
+        ns_srv = f"pub_s{worker_id}"
+        ns_cli = f"pub_c{worker_id}"
+        srv_ip = f"10.201.{worker_id}.1"
+        srv_prefix = _sudo_prefix() + ["ip", "netns", "exec", ns_srv]
+        cli_prefix = _sudo_prefix() + ["ip", "netns", "exec", ns_cli]
     else:
         srv_ip = "127.0.0.1"
         srv_prefix = []
@@ -128,6 +138,7 @@ def _run_one_quic_trial(
     with tempfile.TemporaryDirectory(prefix=f"a3_w{worker_id}_") as td:
         tdp = Path(td)
         ready = tdp / "ready"
+        cli_done = tdp / "cli_done"
         srv_out = tdp / "srv.json"
         cli_out = tdp / "cli.json"
 
@@ -139,6 +150,7 @@ def _run_one_quic_trial(
             "--bind", srv_ip,
             "--port", str(port),
             "--ready-file", str(ready),
+            "--cli-done-file", str(cli_done),
             "--out", str(srv_out),
         ]
         cli_cmd = cli_prefix + [
@@ -156,8 +168,15 @@ def _run_one_quic_trial(
             if not _wait_ready(ready, timeout_s=10.0):
                 srv_proc.kill()
                 raise RuntimeError("quic server failed to become ready")
-            cli_proc = subprocess.run(cli_cmd, capture_output=True, text=True, timeout=60.0)
-            srv_proc.wait(timeout=15.0)
+            try:
+                subprocess.run(cli_cmd, capture_output=True, text=True, timeout=60.0)
+            except subprocess.TimeoutExpired:
+                pass
+            cli_done.write_text("done\n", encoding="utf-8")
+            try:
+                srv_proc.wait(timeout=15.0)
+            except subprocess.TimeoutExpired:
+                srv_proc.kill()
         finally:
             if srv_proc.poll() is None:
                 srv_proc.kill()
@@ -240,17 +259,29 @@ def _run_one_quic_trial(
 
 
 def main() -> int:
+    def _on_sig(signum, _frame):
+        if not _STOP_EVENT.is_set():
+            print(f"\n[run_quic_a3] Signal {signum} — finishing in-flight trials and cleaning up...", flush=True)
+            _STOP_EVENT.set()
+
+    signal.signal(signal.SIGINT, _on_sig)
+    signal.signal(signal.SIGTERM, _on_sig)
+
     ap = argparse.ArgumentParser(description="Resumable Linux runner for Experiment A3 (QUIC)")
     ap.add_argument("--transport", choices=["veth", "lo"], default="veth")
+    ap.add_argument("--shaper", choices=["netem_rate", "tbf", "tbf_root"], default="tbf_root")
+    ap.add_argument("--limit", type=int, default=1000)
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--trials", type=int, default=30)
+    ap.add_argument("--conds", nargs="*", type=int, default=None)
     ap.add_argument("--status", action="store_true")
     ap.add_argument("--out", default=str(OUT_DIR / "a3_quic_runs.csv"))
     args = ap.parse_args()
 
+    conds = args.conds or TIER1_CONDS
     csv_path = Path(args.out)
     done = _load_completed(csv_path)
-    total = len(TIER1_CONDS) * len(QUIC_PROTOS) * 2 * args.trials
+    total = len(conds) * len(QUIC_PROTOS) * 2 * args.trials
     if args.status:
         print(f"A3 QUIC progress: {len(done)} / {total} completed rows in {csv_path}")
         return 0
@@ -266,9 +297,9 @@ def main() -> int:
         traces = sorted((ROOT / "traces_synthetic").glob("*medium*.json"))
     cfg = C.ControllerConfig.from_json(str(ROOT / "configs" / "pub_controller.json"))
 
-    link_cfg = f"{args.transport}_netem_1000"
+    link_cfg = f"{args.transport}_{args.shaper}_{args.limit}"
     pending: List[Tuple[int, str, int, Path]] = []
-    for cond_id in TIER1_CONDS:
+    for cond_id in conds:
         for proto in QUIC_PROTOS:
             for trial in range(args.trials):
                 if (link_cfg, cond_id, proto, "raw", trial) in done and (
@@ -277,35 +308,69 @@ def main() -> int:
                     continue
                 pending.append((cond_id, proto, trial, traces[trial % len(traces)]))
 
-    print(f"A3 QUIC: {len(pending)} runs pending ({len(done)}/{total} rows already saved)")
+    print(f"A3 QUIC ({link_cfg}): {len(pending)} runs pending ({len(done)}/{total} rows already saved)", flush=True)
     if not pending:
         return 0
 
-    # Group by condition so netem is applied once per condition
     by_cond: Dict[int, List[Tuple[str, int, Path]]] = {}
     for cid, proto, trial, tp in pending:
         by_cond.setdefault(cid, []).append((proto, trial, tp))
 
-    for cid, jobs in by_cond.items():
-        cond = N.condition_by_id(cid)
+    if args.transport == "veth":
+        subprocess.run(_sudo_prefix() + ["bash", str(NETNS_SCRIPT), "create", str(args.workers)], check=True)
+    try:
+        for cid, jobs in by_cond.items():
+            if _STOP_EVENT.is_set():
+                break
+            cond = N.condition_by_id(cid)
+            if args.transport == "veth":
+                for wid in range(args.workers):
+                    subprocess.run(
+                        _sudo_prefix() + ["bash", str(NETNS_SCRIPT), "apply", str(wid), str(cid), args.shaper, str(args.limit)],
+                        check=True,
+                    )
+            q_idx = [0]
+            q_lock = threading.Lock()
+            completed = [0]
+            t0_c = time.perf_counter()
+
+            def _worker(wid: int) -> None:
+                while not _STOP_EVENT.is_set():
+                    with q_lock:
+                        if q_idx[0] >= len(jobs):
+                            return
+                        proto, trial, tp = jobs[q_idx[0]]
+                        q_idx[0] += 1
+                    rows = _run_one_quic_trial(wid, cid, proto, trial, tp, args.transport, args.shaper, args.limit, cfg)
+                    _append_rows(csv_path, rows)
+                    with q_lock:
+                        completed[0] += 1
+                        c = completed[0]
+                    if c % 10 == 0 or c == len(jobs):
+                        el = time.perf_counter() - t0_c
+                        eta = el * (len(jobs) - c) / max(1, c)
+                        r0 = rows[-1]
+                        st_s = f"{float(r0['stall_ratio'])*100:.2f}%" if r0.get("stall_ratio") not in (None, "") else f"ERR({r0.get('error')})"
+                        print(f"  [A3 c#{cid}] {c}/{len(jobs)} ({el:.0f}s, ETA {eta:.0f}s) | {proto}/{r0['display_mode']} t={trial} stall={st_s}", flush=True)
+
+            with ThreadPoolExecutor(max_workers=args.workers) as ex:
+                futs = [ex.submit(_worker, w) for w in range(args.workers)]
+                for f in as_completed(futs):
+                    f.result()
+            print(f"  Cond #{cid} ({cond.label()}) complete.", flush=True)
+    finally:
         if args.transport == "veth":
-            for wid in range(args.workers):
-                subprocess.run(
-                    [
-                        "sudo", "bash", str(NETNS_SCRIPT), "apply", str(wid),
-                        str(cond.rtt_ms), str(cond.loss_pct), str(cond.burst_corr_pct),
-                        str(cond.rate_mbps), "netem_rate", "1000",
-                    ],
-                    check=True,
-                )
-        with ThreadPoolExecutor(max_workers=args.workers) as ex:
-            futs = [
-                ex.submit(_run_one_quic_trial, idx % args.workers, cid, proto, trial, tp, args.transport, cfg)
-                for idx, (proto, trial, tp) in enumerate(jobs)
-            ]
-            for f in as_completed(futs):
-                _append_rows(csv_path, f.result())
-        print(f"  Cond #{cid} ({cond.label}) complete.")
+            subprocess.run(_sudo_prefix() + ["bash", str(NETNS_SCRIPT), "destroy"], check=False)
+        suid = os.environ.get("SUDO_UID")
+        sgid = os.environ.get("SUDO_GID")
+        if suid and sgid and OUT_DIR.exists():
+            uid, gid = int(suid), int(sgid)
+            try:
+                os.chown(OUT_DIR, uid, gid)
+                for p in OUT_DIR.rglob("*"):
+                    os.chown(p, uid, gid)
+            except OSError:
+                pass
     return 0
 
 
