@@ -46,6 +46,8 @@ from controller import (
     EVAL_SEEDS,
     EloquentController,
     FixedController,
+    RetxOnlyController,
+    RevisedAdaptiveController,
     TUNING_SEEDS,
 )
 from netmodel import Condition, Path, UDP_IP_OVERHEAD
@@ -752,13 +754,22 @@ def _finish(
 # =============================================================== UDP v2 run
 V2_MODES = {
     "eloquent",
+    "retx_only",
+    "fixed0",
+    "fixed1",
     "fixed2",
+    "fixed3",
     "fixed4",
+    "fixed5",
+    "fixed6",
+    "fixed7",
     "fixed8",
+    "fixed9",
     "dup",
     "adaptive_only",
     "pacing_only",
     "full",
+    "b1",
 }
 
 
@@ -767,6 +778,8 @@ def _make_v2_controller_and_pacing(mode: str, cfg: ControllerConfig, paced_overr
         ctrl, default_paced = EloquentController(cfg.max_tokens_per_pkt), False
     elif mode == "dup":
         ctrl, default_paced = DupController(), False
+    elif mode == "retx_only":
+        ctrl, default_paced = RetxOnlyController(cfg.max_tokens_per_pkt), False
     elif mode.startswith("fixed"):
         ctrl, default_paced = FixedController(int(mode[5:]), cfg.max_tokens_per_pkt), False
     elif mode == "adaptive_only":
@@ -777,6 +790,9 @@ def _make_v2_controller_and_pacing(mode: str, cfg: ControllerConfig, paced_overr
         paced_eff = True if paced_override is None else bool(paced_override)
         # In raw mode there is no playout buffer, so buffer scaling is off
         ctrl, default_paced = AdaptiveController(cfg, buffer_aware=paced_eff), paced_eff
+    elif mode == "b1":
+        paced_eff = True if paced_override is None else bool(paced_override)
+        ctrl, default_paced = RevisedAdaptiveController(cfg, buffer_aware=paced_eff), paced_eff
     else:
         raise KeyError(f"unknown v2 mode: {mode}")
     return ctrl, (default_paced if paced_override is None else bool(paced_override))

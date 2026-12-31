@@ -125,7 +125,8 @@ def compute_metrics(log: SessionLog, ideal_t: Sequence[float]) -> Dict[str, floa
     }
     if n == 0:
         m.update(ttft_s=math.inf, ttlt_s=math.inf, stall_ratio=1.0, stall_ratio_raw=1.0, stall_count=0,
-                 max_stall_s=math.inf, jitter_ms=0.0, late_share=1.0, overhead=math.nan, qoe=0.0)
+                 any_stall=1.0, max_stall_s=math.inf, jitter_ms=0.0, gap_p95_ms=math.inf, gap_p99_ms=math.inf,
+                 late_share=1.0, overhead=math.nan, qoe=0.0)
         return m
 
     disp = finite
@@ -138,13 +139,26 @@ def compute_metrics(log: SessionLog, ideal_t: Sequence[float]) -> Dict[str, floa
                    for e in (g - max(gg, STALL_THRESHOLD) for g, gg in zip(gaps, gen_gaps))]
     stalled_raw = [max(0.0, g - STALL_THRESHOLD) for g in gaps]
 
+    sorted_gaps = sorted(gaps)
+    def _pct(vals: Sequence[float], q: float) -> float:
+        if not vals:
+            return 0.0
+        idx = q * (len(vals) - 1)
+        lo = int(math.floor(idx))
+        hi = min(len(vals) - 1, lo + 1)
+        frac = idx - lo
+        return vals[lo] * (1.0 - frac) + vals[hi] * frac
+
     m["ttft_s"] = disp[0] - log.request_t
     m["ttlt_s"] = disp[-1] - log.request_t
     m["stall_ratio"] = sum(stalled_net) / span if span > 0 else 0.0
     m["stall_ratio_raw"] = sum(stalled_raw) / span if span > 0 else 0.0
     m["stall_count"] = sum(1 for s in stalled_net if s > 0)
+    m["any_stall"] = 1.0 if m["stall_count"] > 0 else 0.0
     m["max_stall_s"] = max(stalled_net) if stalled_net else 0.0
     m["jitter_ms"] = statistics.pstdev(gaps) * 1000.0 if len(gaps) > 1 else 0.0
+    m["gap_p95_ms"] = _pct(sorted_gaps, 0.95) * 1000.0
+    m["gap_p99_ms"] = _pct(sorted_gaps, 0.99) * 1000.0
     m["late_share"] = sum(1 for d, i in zip(disp, ideal_t[:n]) if d - i > LATE_SLACK) / n
     m["overhead"] = (log.bytes_sent / log.unique_bytes - 1.0) if log.unique_bytes else math.nan
     m["qoe"] = qoe(log.display_t, ideal_t)

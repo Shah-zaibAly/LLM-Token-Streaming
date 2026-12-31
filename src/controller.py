@@ -14,8 +14,9 @@ from typing import Deque, List, Optional, Sequence, Tuple
 from packet import FeedbackPacket
 
 
-# Canonical strictly disjoint seed sets (Part 1, #5)
-TUNING_SEEDS: Tuple[int, ...] = tuple(range(1000, 1010))
+# Canonical strictly disjoint seed sets (Part 1, #5; Publication Section 4)
+TUNING_SEEDS: Tuple[int, ...] = tuple(range(1000, 1020))
+VAL_SEEDS: Tuple[int, ...] = tuple(range(2000, 2020))
 EVAL_SEEDS: Tuple[int, ...] = tuple(range(0, 30))
 
 
@@ -240,6 +241,36 @@ class DupController(BaseController):
         return [newest], 0
 
 
+class RetxOnlyController(BaseController):
+    """A2 baseline: UDP with 1-RTT fast hole retransmission + RTO only, zero proactive copies (k=0).
+
+    Each confirmed hole is fast-retransmitted once (matching TCP SACK fast retransmit);
+    if the retransmission is also lost, Sender.on_timeout() recovers it via RTO.
+    """
+
+    def __init__(self, max_tokens: int = 10):
+        self.max_tokens = max_tokens
+        self.name = "retx_only"
+        self._fast_retxed: set[int] = set()
+
+    def choose_k(self, est, unacked_older, newest, confirmed_holes=()) -> int:
+        return 0
+
+    def select_tokens(self, est, unacked_older, newest, confirmed_holes=()):
+        cap = self.max_tokens - 1
+        unacked_set = set(unacked_older)
+        # Drop acked entries to bound memory
+        self._fast_retxed &= unacked_set
+        picked: List[int] = []
+        for h in sorted(confirmed_holes):
+            if len(picked) >= cap:
+                break
+            if h in unacked_set and h != newest and h not in self._fast_retxed:
+                picked.append(h)
+                self._fast_retxed.add(h)
+        return sorted(set(picked + [newest])), 0
+
+
 class AdaptiveController(BaseController):
     """Rule-based buffer-aware adaptive redundancy controller (PDF section 4.4).
 
@@ -302,6 +333,104 @@ class AdaptiveController(BaseController):
 
         # Priority 2: most recent unacked tokens for proactive burst protection,
         # up to k_capped total older tokens.
+        for i in reversed(unacked_older):
+            if len(picked) >= k_capped:
+                break
+            if i != newest and i not in picked_set:
+                picked.append(i)
+                picked_set.add(i)
+
+        return sorted(picked + [newest]), k_capped
+
+
+class RevisedAdaptiveController(BaseController):
+    """B1 publication controller: RTT-normalized buffer-runway redundancy + rate-limited hole retx.
+
+    Design principles (tuned on seeds 1000..1019, validated on 2000..2019, frozen prior to 0..29):
+      1. Clean link (p_est < loss_floor): k = 0.
+      2. Low RTT (< 100 ms): reactive 1-RTT hole recovery is faster than the 200 ms stall
+         threshold, so use k = 1 for short bursts (b <= 2.2) and drop to k = 0 when playout
+         buffer runway exceeds 3 * srtt + 120 ms (keeping k = 1 only for long bursts b >= 5).
+      3. High RTT (>= 100 ms) or low buffer (< 1.5 * srtt + 60 ms): ramp k with burst length
+         up to k_cap so long bursts do not trigger >1 RTT stalls.
+      4. Confirmed holes are fast-retransmitted with a per-hole cooldown (~half unacked window,
+         clamped to [2, 5] packets) to avoid spamming duplicate hole copies every packet.
+    """
+
+    def __init__(
+        self,
+        cfg: Optional[ControllerConfig] = None,
+        buffer_aware: bool = True,
+        rtt_safe_mult: float = 3.0,
+        rtt_high_ms: float = 100.0,
+    ):
+        self.cfg = cfg or ControllerConfig()
+        self.buffer_aware = buffer_aware
+        self.rtt_safe_mult = rtt_safe_mult
+        self.rtt_high_ms = rtt_high_ms
+        self.k_cap = min(self.cfg.k_max, self.cfg.max_tokens_per_pkt - 1)
+        self.name = "b1" if buffer_aware else "b1_raw"
+        self._last_hole_seq: dict[int, int] = {}
+
+    def choose_k(self, est, unacked_older, newest, confirmed_holes=()) -> int:
+        p = est.p_est
+        if p < self.cfg.loss_floor:
+            return 0
+
+        b = est.effective_burst
+        srtt_ms = (est.srtt_s * 1000.0) if est.srtt_s is not None else 50.0
+        buf_ms = est.buffer_ms if self.buffer_aware else 0.0
+
+        if srtt_ms < self.rtt_high_ms:
+            if b <= 2.2:
+                k_base = 1
+            else:
+                k_base = min(self.k_cap, 1 + math.ceil(1.0 * b))
+        else:
+            k_base = min(self.k_cap, 1 + math.ceil(1.25 * b))
+
+        if not self.buffer_aware:
+            return max(0, min(k_base, self.k_cap))
+
+        rich_buf = self.rtt_safe_mult * srtt_ms + 120.0
+        low_buf = 1.5 * srtt_ms + 60.0
+
+        if buf_ms >= rich_buf:
+            if srtt_ms < self.rtt_high_ms:
+                k = 0 if b < 5.0 else 1
+            else:
+                k = max(0, k_base // 3)
+        elif buf_ms >= low_buf:
+            if srtt_ms < self.rtt_high_ms:
+                k = 1 if b < 5.0 else min(2, k_base)
+            else:
+                k = max(1, (k_base + 1) // 2)
+        else:
+            k = k_base
+
+        return max(0, min(k, self.k_cap))
+
+    def select_tokens(self, est, unacked_older, newest, confirmed_holes=()):
+        k_capped = self.choose_k(est, unacked_older, newest, confirmed_holes)
+        unacked_set = set(unacked_older)
+        for h in list(self._last_hole_seq):
+            if h not in unacked_set:
+                del self._last_hole_seq[h]
+
+        cooldown_pkts = max(2, min(5, max(2, len(unacked_older) // 2)))
+
+        picked: List[int] = []
+        picked_set = set()
+
+        for h in sorted(confirmed_holes):
+            if len(picked) >= self.k_cap:
+                break
+            if h in unacked_set and h != newest:
+                if newest - self._last_hole_seq.get(h, -10**9) >= cooldown_pkts:
+                    picked.append(h)
+                    picked_set.add(h)
+                    self._last_hole_seq[h] = newest
+
         for i in reversed(unacked_older):
             if len(picked) >= k_capped:
                 break
