@@ -1,0 +1,13 @@
+cond,cond_label,controller,n,stall_mean_pct,stall_ci_lo_pct,stall_ci_hi_pct,redundancy_mean,redundancy_ci_lo,redundancy_ci_hi
+1,"#1 no loss, RTT 50 ms, 10 Mbps",oracle_offline,30,0.0,0.0,0.0,0.0,0.0,0.0
+1,"#1 no loss, RTT 50 ms, 10 Mbps",b1_online,30,0.0,0.0,0.0,0.0,0.0,0.0
+4,"#4 Bernoulli 5%, RTT 50 ms, 10 Mbps",oracle_offline,30,0.0,0.0,0.0,0.0518,0.0482,0.0556
+4,"#4 Bernoulli 5%, RTT 50 ms, 10 Mbps",b1_online,30,0.0,0.0,0.0,0.4991,0.4747,0.5228
+6,"#6 GE 5% burst 4, RTT 50 ms, 10 Mbps",oracle_offline,30,0.0,0.0,0.0,0.0559,0.0443,0.0684
+6,"#6 GE 5% burst 4, RTT 50 ms, 10 Mbps",b1_online,30,0.0,0.0,0.0,0.5607,0.4279,0.6972
+7,"#7 GE 5% burst 8, RTT 50 ms, 10 Mbps",oracle_offline,30,0.0172,0.0,0.0517,0.0542,0.0372,0.0723
+7,"#7 GE 5% burst 8, RTT 50 ms, 10 Mbps",b1_online,30,0.0457,0.0,0.1371,0.463,0.3308,0.5937
+10,"#10 GE 5% burst 4, RTT 200 ms, 10 Mbps",oracle_offline,30,0.0,0.0,0.0,0.0559,0.0439,0.0674
+10,"#10 GE 5% burst 4, RTT 200 ms, 10 Mbps",b1_online,30,1.8119,0.0671,5.2062,2.0632,1.7333,2.3857
+11,"#11 GE 5% burst 4, RTT 50 ms, 1 Mbps",oracle_offline,30,0.0,0.0,0.0,0.0559,0.0446,0.0679
+11,"#11 GE 5% burst 4, RTT 50 ms, 1 Mbps",b1_online,30,0.0,0.0,0.0,0.5607,0.432,0.6916

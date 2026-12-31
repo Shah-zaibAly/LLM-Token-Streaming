@@ -1,0 +1,17 @@
+language,utf8_bytes_per_token,protocol,n,stall_mean_pct,redundancy_mean,wire_bytes_per_token
+english,4.5,tcp,20,14.2342,0.1726,63.02
+english,4.5,dup,20,0.0,1.296,118.0
+english,4.5,eloquent,20,0.0,4.3014,84.0
+english,4.5,b1,20,0.0,0.5224,61.37
+urdu,8.6,tcp,20,14.2343,0.1726,67.84
+urdu,8.6,dup,20,0.0,1.296,127.36
+urdu,8.6,eloquent,20,0.0,4.301,105.71
+urdu,8.6,b1,20,0.0,0.5224,67.63
+chinese,7.0,tcp,20,14.2342,0.1726,65.96
+chinese,7.0,dup,20,0.0,1.296,123.74
+chinese,7.0,eloquent,20,0.0,4.3014,97.15
+chinese,7.0,b1,20,0.0,0.5224,65.18
+python_code,7.4,tcp,20,14.2343,0.1726,66.41
+python_code,7.4,dup,20,0.0,1.296,124.66
+python_code,7.4,eloquent,20,0.0,4.3022,99.37
+python_code,7.4,b1,20,0.0,0.5224,65.79

@@ -1,0 +1,25 @@
+cond,cond_label,protocol,pacer_type,n,stall_mean_pct,stall_ci_lo_pct,stall_ci_hi_pct,ttlt_mean_s
+1,"#1 no loss, RTT 50 ms, 10 Mbps",tcp,fixed_0.8x,30,0.0,0.0,0.0,4.16
+1,"#1 no loss, RTT 50 ms, 10 Mbps",tcp,adaptive_buf,30,0.0,0.0,0.0,3.735
+1,"#1 no loss, RTT 50 ms, 10 Mbps",dup,fixed_0.8x,30,0.0,0.0,0.0,4.16
+1,"#1 no loss, RTT 50 ms, 10 Mbps",dup,adaptive_buf,30,0.0,0.0,0.0,3.735
+1,"#1 no loss, RTT 50 ms, 10 Mbps",b1,fixed_0.8x,30,0.0,0.0,0.0,4.16
+1,"#1 no loss, RTT 50 ms, 10 Mbps",b1,adaptive_buf,30,0.0,0.0,0.0,3.735
+6,"#6 GE 5% burst 4, RTT 50 ms, 10 Mbps",tcp,fixed_0.8x,30,8.2397,1.8002,16.1236,5.3
+6,"#6 GE 5% burst 4, RTT 50 ms, 10 Mbps",tcp,adaptive_buf,30,8.9017,1.9343,17.2168,4.908
+6,"#6 GE 5% burst 4, RTT 50 ms, 10 Mbps",dup,fixed_0.8x,30,0.0,0.0,0.0,4.211
+6,"#6 GE 5% burst 4, RTT 50 ms, 10 Mbps",dup,adaptive_buf,30,0.0,0.0,0.0,3.751
+6,"#6 GE 5% burst 4, RTT 50 ms, 10 Mbps",b1,fixed_0.8x,30,0.0,0.0,0.0,4.191
+6,"#6 GE 5% burst 4, RTT 50 ms, 10 Mbps",b1,adaptive_buf,30,0.0,0.0,0.0,3.744
+7,"#7 GE 5% burst 8, RTT 50 ms, 10 Mbps",tcp,fixed_0.8x,30,20.6181,9.1077,34.5448,12.593
+7,"#7 GE 5% burst 8, RTT 50 ms, 10 Mbps",tcp,adaptive_buf,30,21.2171,9.591,35.2871,12.185
+7,"#7 GE 5% burst 8, RTT 50 ms, 10 Mbps",dup,fixed_0.8x,30,0.1306,0.0,0.3918,4.214
+7,"#7 GE 5% burst 8, RTT 50 ms, 10 Mbps",dup,adaptive_buf,30,0.4481,0.0,1.3442,3.784
+7,"#7 GE 5% burst 8, RTT 50 ms, 10 Mbps",b1,fixed_0.8x,30,0.0457,0.0,0.1371,4.196
+7,"#7 GE 5% burst 8, RTT 50 ms, 10 Mbps",b1,adaptive_buf,30,0.0442,0.0,0.1327,3.753
+10,"#10 GE 5% burst 4, RTT 200 ms, 10 Mbps",tcp,fixed_0.8x,30,2.3221,0.0766,6.2019,4.589
+10,"#10 GE 5% burst 4, RTT 200 ms, 10 Mbps",tcp,adaptive_buf,30,2.7954,0.0774,7.2302,4.14
+10,"#10 GE 5% burst 4, RTT 200 ms, 10 Mbps",dup,fixed_0.8x,30,5.8333,2.6406,10.447,4.857
+10,"#10 GE 5% burst 4, RTT 200 ms, 10 Mbps",dup,adaptive_buf,30,6.5247,2.8213,11.534,4.359
+10,"#10 GE 5% burst 4, RTT 200 ms, 10 Mbps",b1,fixed_0.8x,30,1.8118,0.0544,5.1987,4.506
+10,"#10 GE 5% burst 4, RTT 200 ms, 10 Mbps",b1,adaptive_buf,30,1.9596,0.0418,5.6822,4.028

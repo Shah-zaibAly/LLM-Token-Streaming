@@ -1,0 +1,6 @@
+scenario,steps,fb_accepted,fb_rejected,mean_k,max_k,amplification_factor
+benign_clean,100,100,0,0.0,0,1.0
+spoofed_100pct_loss_undefended,100,100,0,8.81,9,9.81
+spoofed_100pct_loss_defended,100,0,100,0.0,0,1.0
+replayed_stale_fb_defended,100,11,89,0.0,0,1.0
+malformed_out_of_range_defended,100,0,100,0.0,0,1.0

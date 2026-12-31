@@ -97,6 +97,29 @@ class TestOnlinePacerAndFrozenB1(unittest.TestCase):
             self.assertIn("_b1_tuning_meta", data)
             self.assertEqual(data["_b1_tuning_meta"]["heldout_seeds"], "0..29")
 
+    def test_tier3_and_latex_artifacts_present_and_nonempty(self):
+        tex = ROOT / "report" / "pub_sim_tables.tex"
+        self.assertTrue(tex.exists())
+        body = tex.read_text(encoding="utf-8")
+        for label in ("tab:b1-heldout", "tab:d1-d2", "tab:b2-ablation", "tab:c3-time-burst", "tab:a8-fec", "tab:b6-oracle", "tab:e2-adaptive"):
+            self.assertIn(label, body)
+        for csv_name in (
+            "a8_fec_baselines.csv",
+            "b6_oracle_bound.csv",
+            "b8_feedback_robustness.csv",
+            "c6_jitter_reordering.csv",
+            "c7_outage_recovery.csv",
+            "d4_irregular_generation.csv",
+            "d5_response_length.csv",
+            "d6_token_languages.csv",
+            "e2_adaptive_pacer.csv",
+            "h4_packet_aggregation.csv",
+            "h5_feedback_abuse.csv",
+        ):
+            p = ROOT / "results_sim" / csv_name
+            self.assertTrue(p.exists(), f"missing {csv_name}")
+            self.assertGreater(p.stat().st_size, 50)
+
 
 if __name__ == "__main__":
     unittest.main()
