@@ -1,0 +1,4 @@
+name,loss_floor,k_max,rtt_safe_mult,rtt_high_ms,val_mean_stall_pct,val_mean_redundancy,val_worst_delta_vs_dup_pct,val_score
+b1_k4_m25_r100,0.005,4,2.5,100.0,0.066,0.4627,0.0451,0.007543
+b1_k6_m20_r120,0.008,6,2.0,120.0,0.066,0.508,0.0451,0.007996
+b1_k6_m25_r100,0.005,6,2.5,100.0,0.066,0.5339,0.0451,0.008255

@@ -1,0 +1,30 @@
+{
+  "loss_floor": 0.005,
+  "burst_mult": 1.5,
+  "buf_high_ms": 400.0,
+  "buf_low_ms": 150.0,
+  "k_max": 4,
+  "max_tokens_per_pkt": 10,
+  "loss_window": 64,
+  "ewma_alpha_p": 0.25,
+  "ewma_alpha_b": 0.35,
+  "rtt_alpha": 0.125,
+  "display_rate_ratio": 0.8,
+  "prebuf_ms": 50.0,
+  "prebuf_min_ms": 50.0,
+  "prebuf_max_ms": 300.0,
+  "prebuf_rtt_mult": 1.0,
+  "prebuf_burst_mult": 1.0,
+  "feedback_interval_ms": 30.0,
+  "rate_limit_bps": 120000.0,
+  "bucket_burst_bytes": 1024,
+  "fixed_k": 4,
+  "_b1_tuning_meta": {
+    "winner_name": "b1_k4_m25_r100",
+    "rtt_safe_mult": 2.5,
+    "rtt_high_ms": 100.0,
+    "tuning_seeds": "1000..1019",
+    "validation_seeds": "2000..2019",
+    "heldout_seeds": "0..29"
+  }
+}
