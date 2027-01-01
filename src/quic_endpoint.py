@@ -308,10 +308,49 @@ async def _run_quic_server_async(args: argparse.Namespace) -> int:
                 self._req_buf = b""
                 self._streaming = False
                 self._closed_evt = asyncio.Event()
+                self._tx_datagrams = 0
+                self._tx_udp_payload_bytes = 0
+                self._lost_pkts = 0
+                self._loss_hooked = False
+
+            def _install_loss_counter(self) -> None:
+                if self._loss_hooked:
+                    return
+                loss = getattr(self._quic, "_loss", None)
+                orig = getattr(loss, "_on_packets_lost", None) if loss is not None else None
+                if orig is None:
+                    return
+                proto_self = self
+
+                def _wrapped_on_packets_lost(*w_args, **w_kwargs):
+                    pkts = w_kwargs.get("packets", w_args[0] if w_args else ())
+                    try:
+                        proto_self._lost_pkts += len(pkts)
+                    except TypeError:
+                        proto_self._lost_pkts += 1
+                    return orig(*w_args, **w_kwargs)
+
+                loss._on_packets_lost = _wrapped_on_packets_lost
+                self._loss_hooked = True
+
+            def transmit(self) -> None:
+                self._transmit_task = None
+                for data, addr in self._quic.datagrams_to_send(now=self._loop.time()):
+                    self._tx_datagrams += 1
+                    self._tx_udp_payload_bytes += len(data)
+                    self._transport.sendto(data, addr)
+                timer_at = self._quic.get_timer()
+                if self._timer is not None and self._timer_at != timer_at:
+                    self._timer.cancel()
+                    self._timer = None
+                if self._timer is None and timer_at is not None:
+                    self._timer = self._loop.call_at(timer_at, self._handle_timer)
+                self._timer_at = timer_at
 
             def quic_event_received(self, event) -> None:
                 if isinstance(event, HandshakeCompleted):
                     srv_stats["cc_applied"] = _try_configure_quic_cc(self._quic, args.cc)
+                    self._install_loss_counter()
                 elif isinstance(event, ConnectionTerminated):
                     self._closed_evt.set()
                 elif isinstance(event, StreamDataReceived) and not self._streaming:
@@ -321,12 +360,15 @@ async def _run_quic_server_async(args: argparse.Namespace) -> int:
                         asyncio.ensure_future(self._stream_tokens(event.stream_id))
 
             async def _stream_tokens(self, stream_id: int) -> None:
-                t0 = time.perf_counter()
+                local_now = time.perf_counter()
+                t0 = local_now
                 line0 = self._req_buf.split(b"\n", 1)[0].decode("ascii", errors="ignore").strip()
                 parts = line0.split()
                 if len(parts) >= 3 and parts[2].startswith("t0="):
                     try:
-                        t0 = float(parts[2][3:])
+                        parsed_t0 = float(parts[2][3:])
+                        if abs(parsed_t0 - local_now) < 2.0:
+                            t0 = parsed_t0
                     except ValueError:
                         pass
 
@@ -357,19 +399,16 @@ async def _run_quic_server_async(args: argparse.Namespace) -> int:
                     srv_stats["error"] = str(exc)
                 finally:
                     srv_stats["app_bytes"] = app_bytes
-                    # Extract packet/byte counters from aioquic loss tracker when available
-                    loss = getattr(self._quic, "_loss", None)
-                    pkts_sent = 0
-                    pkts_lost = 0
-                    for sp in getattr(loss, "spaces", []) or []:
-                        pkts_sent += int(getattr(sp, "sent_packets_count", 0))
-                        pkts_lost += int(getattr(sp, "lost_packets_count", 0))
-                    if pkts_sent == 0:
-                        pkts_sent = len(tr.tokens) + 1 + pkts_lost
-                    srv_stats["packets_sent"] = pkts_sent
-                    srv_stats["retx_packets"] = pkts_lost
-                    # Conservative QUIC+UDP+IP wire overhead (~48 B per datagram)
-                    srv_stats["wire_bytes"] = app_bytes + pkts_sent * 48
+                    # Use directly instrumented transmitted UDP datagrams & bytes (+28 B IPv4/UDP header)
+                    if self._tx_datagrams > 0:
+                        srv_stats["packets_sent"] = int(self._tx_datagrams)
+                        srv_stats["retx_packets"] = int(self._lost_pkts)
+                        srv_stats["wire_bytes"] = int(self._tx_udp_payload_bytes + self._tx_datagrams * 28)
+                    else:
+                        pkts_sent = len(tr.tokens) + 1 + int(self._lost_pkts)
+                        srv_stats["packets_sent"] = pkts_sent
+                        srv_stats["retx_packets"] = int(self._lost_pkts)
+                        srv_stats["wire_bytes"] = app_bytes + pkts_sent * 48
                     done_evt.set()
 
         server = await serve(

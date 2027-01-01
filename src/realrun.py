@@ -75,7 +75,12 @@ def _receiver_loop(
                         raw, addr = rx_sock.recvfrom(65535)
                     except BlockingIOError:
                         break
-                    except OSError:
+                    except ConnectionResetError:
+                        # Windows raises WSAECONNRESET (10054) on UDP ICMP Port Unreachable
+                        break
+                    except OSError as exc:
+                        if getattr(exc, "winerror", None) == 10054:
+                            break
                         return
                     sender_addr = addr
                     last_activity = now_mono
@@ -205,7 +210,12 @@ def _sender_loop(
                         raw, _addr = tx_sock.recvfrom(65535)
                     except BlockingIOError:
                         break
-                    except OSError:
+                    except ConnectionResetError:
+                        # Windows raises WSAECONNRESET (10054) on UDP ICMP Port Unreachable
+                        break
+                    except OSError as exc:
+                        if getattr(exc, "winerror", None) == 10054:
+                            break
                         return
                     try:
                         pkt = decode_packet(raw)

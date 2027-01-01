@@ -212,24 +212,33 @@ class TestPublicationInfra(unittest.TestCase):
                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
             )
             try:
-                time.sleep(0.35)
+                time.sleep(0.45)
+                protos = ["tcp_cubic", "dup", "b1_tuned_rg", "b1_tfrc_split"]
+                try:
+                    import aioquic  # noqa: F401
+                    protos.append("quic_cubic")
+                except ImportError:
+                    pass
                 cp = subprocess.run(
                     [
                         sys.executable, str(field_script),
                         "--role", "client", "--server-ip", "127.0.0.1",
                         "--ctrl-port", "19910", "--network-tag", "loopback_test",
-                        "--protocols", "tcp_cubic,dup,b1_tuned_rg,b1_tfrc_split",
+                        "--protocols", ",".join(protos),
                         "--trials", "1", "--speed", "8.0", "--out-csv", str(out_csv),
                     ],
-                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=45,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=60,
                 )
                 self.assertEqual(cp.returncode, 0, cp.stderr)
                 self.assertTrue(out_csv.exists())
                 import csv
-                rows = list(csv.DictReader(open(out_csv, newline="", encoding="utf-8")))
-                self.assertEqual(len(rows), 8)  # 4 protocols x (raw + paced)
+                with open(out_csv, newline="", encoding="utf-8") as fh:
+                    rows = list(csv.DictReader(fh))
+                self.assertEqual(len(rows), 2 * len(protos))  # each protocol x (raw + paced)
                 for r in rows:
-                    self.assertAlmostEqual(float(r["delivered_fraction"]), 1.0, places=4)
+                    self.assertAlmostEqual(float(r["delivered_fraction"]), 1.0, places=4, msg=str(r))
+                    # Wire bytes must be real positive measurements (not empty or zero)
+                    self.assertGreater(float(r["wire_bytes_per_token"]), 20.0, msg=str(r))
             finally:
                 srv.terminate()
                 try:

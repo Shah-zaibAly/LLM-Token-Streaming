@@ -153,19 +153,15 @@ def _handle_server_trial(
 
         if proto.startswith("quic_"):
             cc = "bbr" if proto == "quic_bbr" else "cubic"
-            cert = tdp / "cert.pem"
-            key = tdp / "key.pem"
-            # Generate ephemeral self-signed cert once per trial temp dir via openssl or cryptography
-            _ensure_quic_cert(cert, key)
             cmd = [
                 sys.executable, str(QUIC_ENDPOINT),
-                "--role", "server", "--trace", str(trace_path), "--cc", cc,
+                "--role", "quic-server", "--trace", str(trace_path), "--cc", cc,
                 "--bind", bind_ip, "--port", str(data_port), "--speed", f"{speed:.4f}",
-                "--timeout-s", f"{timeout_s:.1f}", "--cert", str(cert), "--key", str(key),
+                "--timeout-s", f"{timeout_s:.1f}",
                 "--ready-file", str(ready_file), "--cli-done-file", str(cli_done), "--out", str(srv_out),
             ]
             sp = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-            dl = time.perf_counter() + 8.0
+            dl = time.perf_counter() + 10.0
             while not ready_file.exists() and time.perf_counter() < dl and sp.poll() is None:
                 time.sleep(0.01)
             if not ready_file.exists():
@@ -200,8 +196,15 @@ def _handle_server_trial(
         finally:
             punch_sock.close()
 
+        # Wait until client's udp-client process has actually bound its local port
+        # (critical on Windows where Python startup takes ~150-300ms and premature UDP triggers WSAECONNRESET).
+        ready_msg = _recv_json_line(conn, timeout_s=15.0)
+        if not ready_msg or ready_msg.get("cmd") != "udp_client_ready":
+            _send_json_line(conn, {"ok": False, "error": "udp client did not signal ready"})
+            return
+
         peer_host, peer_port = peer_addr[0], peer_addr[1]
-        start_mono = time.perf_counter() + 0.08
+        start_mono = time.perf_counter() + 0.03
         cmd = [
             sys.executable, str(ENDPOINT_CLI),
             "--role", "udp-server", "--trace", str(trace_path), "--mode", proto,
@@ -335,15 +338,19 @@ def _run_client_one_socket(
                 fin = _recv_json_line(conn, timeout_s=20.0) or {}
                 sstats = fin.get("server_stats") or {}
                 cdata = json.loads(cli_out.read_text(encoding="utf-8")) if cli_out.exists() else {}
-                arr = [float("inf") if x is None else float(x) for x in cdata.get("first_arrival", [None] * n)]
-                wb = int(sstats.get("wire_bytes", n * 84))
+                arr = M.in_order_times(cdata.get("first_arrival", [None] * n))
+                app_bytes = int(sstats.get("app_bytes", 0))
+                retx = int(sstats.get("retx_packets", 0))
+                pkts_sent = int(sstats.get("packets_sent", n + 1 + retx))
+                wb = int(sstats.get("wire_bytes", app_bytes + pkts_sent * 52 if app_bytes > 0 else n * 84))
+                sstats.setdefault("token_entries", n + retx)
                 log = M.SessionLog(0.0, gen, arr, wb, tr.payload_bytes())
                 return log, sstats, time.perf_counter() - t_wall0
 
             if proto.startswith("quic_"):
                 cmd = [
                     sys.executable, str(QUIC_ENDPOINT),
-                    "--role", "client", "--trace", str(trace_path),
+                    "--role", "quic-client", "--trace", str(trace_path),
                     "--peer-host", server_ip, "--peer-port", str(data_port),
                     "--speed", f"{speed:.4f}", "--timeout-s", f"{timeout_s:.1f}", "--out", str(cli_out),
                 ]
@@ -352,8 +359,10 @@ def _run_client_one_socket(
                 fin = _recv_json_line(conn, timeout_s=20.0) or {}
                 sstats = fin.get("server_stats") or {}
                 cdata = json.loads(cli_out.read_text(encoding="utf-8")) if cli_out.exists() else {}
-                arr = [float("inf") if x is None else float(x) for x in cdata.get("first_arrival", [None] * n)]
+                arr = M.in_order_times(cdata.get("first_arrival", [None] * n))
+                retx = int(sstats.get("retx_packets", 0))
                 wb = int(sstats.get("wire_bytes", n * 80))
+                sstats.setdefault("token_entries", n + retx)
                 log = M.SessionLog(0.0, gen, arr, wb, tr.payload_bytes())
                 return log, sstats, time.perf_counter() - t_wall0
 
@@ -386,6 +395,10 @@ def _run_client_one_socket(
             if paced:
                 cmd.append("--paced")
             cp = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            dl = time.perf_counter() + 10.0
+            while not ready.exists() and time.perf_counter() < dl and cp.poll() is None:
+                time.sleep(0.01)
+            _send_json_line(conn, {"cmd": "udp_client_ready"})
             _recv_json_line(conn, timeout_s=15.0)  # udp_started ack
             try:
                 cp.wait(timeout=timeout_s + 15.0)
@@ -418,7 +431,8 @@ def _append_fsync(csv_path: Path, rows: List[Dict[str, Any]]) -> None:
 def _summarize_field(csv_path: Path, out_summary: Path) -> None:
     if not csv_path.exists():
         return
-    rows = list(csv.DictReader(open(csv_path, newline="", encoding="utf-8")))
+    with open(csv_path, newline="", encoding="utf-8") as fh:
+        rows = list(csv.DictReader(fh))
     groups: Dict[Tuple[str, str, str], List[Dict[str, str]]] = defaultdict(list)
     for r in rows:
         groups[(r["network_tag"], r["display_mode"], r["protocol"])].append(r)
@@ -462,8 +476,9 @@ def run_client(args: argparse.Namespace) -> int:
 
     done: Set[Tuple[str, str, str, int]] = set()
     if csv_path.exists():
-        for r in csv.DictReader(open(csv_path, newline="", encoding="utf-8")):
-            done.add((r["network_tag"], r["protocol"], r["display_mode"], int(r["trial"])))
+        with open(csv_path, newline="", encoding="utf-8") as fh:
+            for r in csv.DictReader(fh):
+                done.add((r["network_tag"], r["protocol"], r["display_mode"], int(r["trial"])))
 
     rng = random.Random(args.seed)
     print(f"[F1/F2 CLIENT] server={args.server_ip}:{args.ctrl_port} tag={args.network_tag} trials={args.trials} protos={protos}", flush=True)

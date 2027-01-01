@@ -69,7 +69,7 @@ def _run_udp_client(args: argparse.Namespace) -> int:
 
     rx_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     rx_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    rx_sock.bind((args.bind, args.port))
+    rx_sock.bind((args.bind, 19000 if args.port is None else args.port))
     rx_sock.setblocking(False)
     bound_port = rx_sock.getsockname()[1]
 
@@ -104,9 +104,16 @@ def _run_udp_client(args: argparse.Namespace) -> int:
                 break
             if receiver.cum_ack >= n and (not is_paced or receiver.next_display_idx >= n):
                 break
-            if now_rel > args.timeout_s:
+            draining_paced = (
+                is_paced
+                and receiver.cum_ack >= n
+                and receiver.next_display_idx < n
+            )
+            if now_rel > args.timeout_s and not draining_paced:
                 break
-            if now_rel > gen_last + 5.0 and (now_mono - last_activity) > 4.0:
+            if now_rel > gen_last + 5.0 and (now_mono - last_activity) > 4.0 and not draining_paced:
+                break
+            if draining_paced and now_rel > args.timeout_s + max(15.0, gen_last * 0.5):
                 break
 
             nt = receiver.next_event_time()
@@ -181,7 +188,8 @@ def _run_udp_server(args: argparse.Namespace) -> int:
     sender = Sender(args.session_id & 0xFFFF, controller, cfg, rto_floor=args.rto_floor)
 
     tx_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    tx_sock.bind((args.bind, 0))
+    tx_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    tx_sock.bind((args.bind, 0 if args.port is None else args.port))
     tx_sock.setblocking(False)
 
     t0 = float(args.start_mono) if args.start_mono is not None else time.perf_counter()
@@ -220,7 +228,7 @@ def _run_tcp_server(args: argparse.Namespace) -> int:
     tr = load_trace(args.trace)
     srv_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    srv_sock.bind((args.bind, args.port))
+    srv_sock.bind((args.bind, 19000 if args.port is None else args.port))
     srv_sock.listen(1)
     srv_sock.settimeout(args.timeout_s)
     bound_port = srv_sock.getsockname()[1]
@@ -246,13 +254,18 @@ def _run_tcp_server(args: argparse.Namespace) -> int:
                     break
                 req += chunk
 
-            # Parse optional shared monotonic t0 from client request line: "GET /stream <t0>\n"
-            t0 = time.perf_counter()
+            # Parse optional shared monotonic t0 from client request line: "GET /stream t0=<t0>\n"
+            # Only adopt client's perf_counter t0 when clocks are on the same host (within 2s);
+            # across independent WAN hosts, perf_counter epochs differ arbitrarily.
+            local_now = time.perf_counter()
+            t0 = local_now
             line0 = req.split(b"\n", 1)[0].decode("ascii", errors="ignore").strip()
             parts = line0.split()
             if len(parts) >= 3 and parts[2].startswith("t0="):
                 try:
-                    t0 = float(parts[2][3:])
+                    parsed_t0 = float(parts[2][3:])
+                    if abs(parsed_t0 - local_now) < 2.0:
+                        t0 = parsed_t0
                 except ValueError:
                     pass
 
@@ -337,7 +350,7 @@ def main() -> int:
     ap.add_argument("--cc", default="cubic")
     ap.add_argument("--config", default=None)
     ap.add_argument("--bind", default="127.0.0.1")
-    ap.add_argument("--port", type=int, default=19000)
+    ap.add_argument("--port", type=int, default=None)
     ap.add_argument("--peer-host", default="127.0.0.1")
     ap.add_argument("--peer-port", type=int, default=19000)
     ap.add_argument("--speed", type=float, default=1.0)
