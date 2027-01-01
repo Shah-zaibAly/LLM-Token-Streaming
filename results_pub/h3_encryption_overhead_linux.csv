@@ -1,0 +1,4 @@
+cipher,overhead_bytes_per_pkt,wire_bytes_per_token,encrypt_us_per_pkt,decrypt_us_per_pkt,extra_ttft_ms
+plaintext_udp,0,52.21,0.0,0.0,0.0
+aes_128_gcm,24,76.21,0.487,0.411,0.0009
+chacha20_poly1305,24,76.21,0.656,0.588,0.0012

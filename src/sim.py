@@ -35,7 +35,7 @@ from __future__ import annotations
 import bisect
 import heapq
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable, Dict, List, Optional, Sequence
 
 import metrics as M
@@ -771,6 +771,11 @@ V2_MODES = {
     "full",
     "b1",
     "b1_tuned",
+    "b1_tfrc",
+    "b1_no_burst",
+    "b1_no_buf",
+    "b1_no_holes",
+    "b1_no_bucket",
 }
 
 
@@ -794,6 +799,23 @@ def _make_v2_controller_and_pacing(mode: str, cfg: ControllerConfig, paced_overr
     elif mode in ("b1", "b1_tuned"):
         paced_eff = True if paced_override is None else bool(paced_override)
         ctrl, default_paced = RevisedAdaptiveController(cfg, buffer_aware=paced_eff), paced_eff
+    elif mode == "b1_tfrc":
+        paced_eff = True if paced_override is None else bool(paced_override)
+        cfg.use_tfrc = True
+        ctrl, default_paced = RevisedAdaptiveController(cfg, buffer_aware=paced_eff), paced_eff
+    elif mode == "b1_no_burst":
+        paced_eff = True if paced_override is None else bool(paced_override)
+        ctrl, default_paced = RevisedAdaptiveController(cfg, buffer_aware=paced_eff, use_burst_term=False), paced_eff
+    elif mode == "b1_no_buf":
+        paced_eff = True if paced_override is None else bool(paced_override)
+        ctrl, default_paced = RevisedAdaptiveController(cfg, buffer_aware=False), paced_eff
+    elif mode == "b1_no_holes":
+        paced_eff = True if paced_override is None else bool(paced_override)
+        ctrl, default_paced = RevisedAdaptiveController(cfg, buffer_aware=paced_eff, holes_first=False), paced_eff
+    elif mode == "b1_no_bucket":
+        paced_eff = True if paced_override is None else bool(paced_override)
+        cfg.rate_limit_bps = None
+        ctrl, default_paced = RevisedAdaptiveController(cfg, buffer_aware=paced_eff), paced_eff
     else:
         raise KeyError(f"unknown v2 mode: {mode}")
     return ctrl, (default_paced if paced_override is None else bool(paced_override))
@@ -814,7 +836,7 @@ def run_udp_v2(
     When `paced` is explicitly True or False, overrides the mode's default
     display mode so EVERY protocol can be evaluated fairly in both raw and paced modes.
     """
-    cfg = cfg or ControllerConfig()
+    cfg = replace(cfg) if cfg is not None else ControllerConfig()
     controller, is_paced = _make_v2_controller_and_pacing(mode, cfg, paced_override=paced)
     sim, path = _Sim(), Path(cond, seed)
     gen = trace.gen_times(speed)

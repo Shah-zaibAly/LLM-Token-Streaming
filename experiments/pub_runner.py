@@ -53,7 +53,7 @@ A1_A2_PROTOS = ["tcp_cubic", "tcp_bbr", "retx_only", "dup", "fixed2", "fixed4", 
 A1_A2_B1_PROTOS = A1_A2_PROTOS + ["b1"]
 D1_CONDS = [6, 7, 10]
 D1_RATES = [20.0, 35.0, 50.0]
-D1_PROTOS = ["tcp_cubic", "tcp_bbr", "retx_only", "dup", "eloquent", "b1"]
+D1_PROTOS = ["tcp_cubic", "tcp_bbr", "retx_only", "dup", "eloquent", "b1_tuned"]
 A4_PROTOS = ["tcp_cubic", "eloquent", "full"]
 A4_LINK_CONFIGS: List[Tuple[str, str, str, int]] = [
     # (name, transport, shaper, limit)
@@ -252,10 +252,15 @@ def _run_in_netns(
                 cli_p = subprocess.Popen(cli_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
                 try:
                     cli_p.wait(timeout=timeout_s + 10.0)
+                except subprocess.TimeoutExpired:
+                    cli_p.kill()
                 finally:
                     if cli_p.poll() is None:
                         cli_p.kill()
-                srv_p.wait(timeout=10.0)
+                try:
+                    srv_p.wait(timeout=10.0)
+                except subprocess.TimeoutExpired:
+                    srv_p.kill()
             finally:
                 if srv_p.poll() is None:
                     srv_p.kill()
@@ -344,10 +349,15 @@ def _run_in_netns(
             srv_p = subprocess.Popen(srv_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             try:
                 srv_p.wait(timeout=timeout_s + 10.0)
+            except subprocess.TimeoutExpired:
+                srv_p.kill()
             finally:
                 if srv_p.poll() is None:
                     srv_p.kill()
-            cli_p.wait(timeout=timeout_s + 10.0)
+            try:
+                cli_p.wait(timeout=timeout_s + 10.0)
+            except subprocess.TimeoutExpired:
+                cli_p.kill()
         finally:
             if cli_p.poll() is None:
                 cli_p.kill()
@@ -466,7 +476,7 @@ def _append_rows_fsync(csv_path: Path, rows: List[Dict[str, Any]]) -> None:
 
 
 def _is_buffer_aware(proto: str) -> bool:
-    return proto in ("full", "b1", "b1_tuned")
+    return proto in ("full", "b1", "b1_tuned", "b1_tfrc", "b1_no_burst", "b1_no_buf", "b1_no_holes", "b1_no_bucket")
 
 
 def _run_stage_a4(workers: int, trials: int, cfg_path: Path) -> None:

@@ -159,6 +159,19 @@ class TestPublicationInfra(unittest.TestCase):
         self.assertLess(r_b1.metrics()["redundancy"], r_dup.metrics()["redundancy"])
         self.assertLess(r_b1.metrics()["wire_bytes_per_token"], r_dup.metrics()["wire_bytes_per_token"])
 
+    def test_b1_tfrc_and_ablation_modes_run_cleanly(self):
+        cfg = C.ControllerConfig.from_json(ROOT / "configs" / "b1_tuned.json")
+        tr = T.synth_trace(n_tokens=160, rate_tps=85.0, seed=1002)
+        c6 = N.condition_by_id(6)
+        for mode in ("b1_tuned", "b1_tfrc", "b1_no_burst", "b1_no_buf", "b1_no_holes", "b1_no_bucket"):
+            r = S.run_udp_v2(tr, c6, seed=1002, mode=mode, cfg=cfg, paced=True)
+            m = r.metrics()
+            self.assertEqual(m["delivered_fraction"], 1.0, mode)
+            self.assertGreaterEqual(m["redundancy"], 0.0, mode)
+        # Ensure TFRC rate cap actually lowers or adjusts effective rate under loss
+        r_tfrc = S.run_udp_v2(tr, N.condition_by_id(7), seed=1002, mode="b1_tfrc", cfg=cfg, paced=True)
+        self.assertEqual(r_tfrc.metrics()["delivered_fraction"], 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()

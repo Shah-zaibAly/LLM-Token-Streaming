@@ -53,6 +53,9 @@ class ControllerConfig:
     # B1 revised controller RTT-normalized buffer runway parameters
     rtt_safe_mult: float = 3.0
     rtt_high_ms: float = 100.0
+    # G2: RFC 5348 TFRC dynamic rate control (replaces fixed rate_limit_bps when True)
+    use_tfrc: bool = False
+    tfrc_min_bps: float = 24_000.0
 
     def to_json(self, path) -> None:
         p = Path(path)
@@ -366,11 +369,15 @@ class RevisedAdaptiveController(BaseController):
         buffer_aware: bool = True,
         rtt_safe_mult: Optional[float] = None,
         rtt_high_ms: Optional[float] = None,
+        use_burst_term: bool = True,
+        holes_first: bool = True,
     ):
         self.cfg = cfg or ControllerConfig()
         self.buffer_aware = buffer_aware
         self.rtt_safe_mult = self.cfg.rtt_safe_mult if rtt_safe_mult is None else float(rtt_safe_mult)
         self.rtt_high_ms = self.cfg.rtt_high_ms if rtt_high_ms is None else float(rtt_high_ms)
+        self.use_burst_term = use_burst_term
+        self.holes_first = holes_first
         self.k_cap = min(self.cfg.k_max, self.cfg.max_tokens_per_pkt - 1)
         self.name = "b1" if buffer_aware else "b1_raw"
         self._last_hole_seq: dict[int, int] = {}
@@ -380,7 +387,7 @@ class RevisedAdaptiveController(BaseController):
         if p < self.cfg.loss_floor:
             return 0
 
-        b = est.effective_burst
+        b = est.effective_burst if self.use_burst_term else 1.0
         srtt_ms = (est.srtt_s * 1000.0) if est.srtt_s is not None else 50.0
         buf_ms = est.buffer_ms if self.buffer_aware else 0.0
 
@@ -425,14 +432,15 @@ class RevisedAdaptiveController(BaseController):
         picked: List[int] = []
         picked_set = set()
 
-        for h in sorted(confirmed_holes):
-            if len(picked) >= self.k_cap:
-                break
-            if h in unacked_set and h != newest:
-                if newest - self._last_hole_seq.get(h, -10**9) >= cooldown_pkts:
-                    picked.append(h)
-                    picked_set.add(h)
-                    self._last_hole_seq[h] = newest
+        if self.holes_first:
+            for h in sorted(confirmed_holes):
+                if len(picked) >= self.k_cap:
+                    break
+                if h in unacked_set and h != newest:
+                    if newest - self._last_hole_seq.get(h, -10**9) >= cooldown_pkts:
+                        picked.append(h)
+                        picked_set.add(h)
+                        self._last_hole_seq[h] = newest
 
         for i in reversed(unacked_older):
             if len(picked) >= k_capped:

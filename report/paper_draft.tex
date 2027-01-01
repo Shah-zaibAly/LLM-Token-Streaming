@@ -1,0 +1,235 @@
+\documentclass[10pt,twocolumn]{article}
+
+\usepackage[margin=0.72in,columnsep=0.26in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+
+\setlist[itemize]{nosep,leftmargin=1.3em,topsep=2pt}
+\setlist[enumerate]{nosep,leftmargin=1.5em,topsep=2pt}
+
+\title{\textbf{Buffer-Aware Adaptive Redundancy for Interactive LLM Token Streaming}}
+
+\author{
+  Muhammad Musa Bin Mansha \qquad Shahzaib Ali\\
+  \small\texttt{https://github.com/Shah-zaibAly/LLM-Token-Streaming}
+}
+
+\date{}
+
+\begin{document}
+\maketitle
+
+% ============================================================================
+\begin{abstract}
+Interactive large language model (LLM) applications stream responses token by token over TCP using Server-Sent Events (SSE). Because TCP enforces strict byte-stream ordering and congestion-window backoff, bursty packet loss causes multi-second display stalls via head-of-line blocking and exponential retransmission timeouts (RTOs). Prior UDP token-streaming proposals (\emph{Eloquent}) eliminate retransmission stalls by piggybacking up to 10 unacknowledged tokens onto every packet, but incur heavy always-on redundancy ($5.51\text{--}8.89\times$ extra copies/token even on clean links) and degrade competing flows under contention.
+
+We present \texttt{b1\_tuned}, a buffer-aware adaptive redundancy controller paired with a strictly causal client-side playout pacer and rate-limited UDP framing. Unlike fixed-$k$ duplication or static piggybacking, our controller adapts redundancy $k$ from forward-path packet loss rate $p$, mean burst length $b$, round-trip time (RTT), and the receiver's RTT-normalized playout buffer runway, while prioritizing confirmed sequence holes with per-hole cooldowns. Across over $17{,}000$ real Linux kernel \texttt{veth} namespace runs ($n=30$ per primary cell across all 11 network conditions, QUIC CUBIC/BBR, tuned Linux TCP, fixed-$k$ Pareto sweeps, RTT/burst/queue/jitter/outage sweeps, multi-stream fairness, and real cellular LTE traces) plus $30+$ simulator studies (systematic FEC, clairvoyant oracle bounds, contextual bandits, adversarial feedback), \texttt{b1\_tuned} strictly dominates the real-Linux fixed-$k$ ($k=0\dots9$) Pareto frontier on high-RTT bursty links ($0.26\%$ stall at $1.21\times$ redundancy and $62.1\text{ B/tok}$ vs.\ best fixed $k=7$ at $0.49\%$ and $6.92\times$), outperforms kernel TCP CUBIC ($5.22\text{--}26.65\%$), TCP BBR ($3.77\text{--}13.89\%$), tuned Linux TCP ($1.57\text{--}12.85\%$), and QUIC CUBIC/BBR ($1.50\text{--}1.74\%$), halves wire overhead relative to blind $2\times$ duplication ($58\text{--}67$ vs.\ $119\text{--}121\text{ B/tok}$), adds $<0.1\text{ ms}$ p95 queueing delay on a shared 1~Mbps FIFO link, and scales to $1{,}000$ concurrent streams on a single UDP socket at $1.69\text{ ms}$ CPU/stream.
+\end{abstract}
+
+% ============================================================================
+\section{Introduction}
+
+Real-time LLM chat and coding assistants deliver responses incrementally as tokens are decoded. Today, nearly all production LLM APIs stream tokens over HTTPS/TCP via Server-Sent Events (SSE). While TCP guarantees reliable in-order delivery, its byte-stream abstraction is poorly matched to tiny ($4\text{--}9\text{ byte}$), delay-sensitive token messages transmitted over lossy Wi-Fi and cellular links. A single dropped segment blocks subsequent tokens in the kernel receive buffer until recovery completes, and bursty loss frequently collapses TCP's congestion window (\texttt{cwnd}) into multi-second exponential RTOs---leaving the user staring at frozen output followed by an abrupt burst of text.
+
+Two complementary lines of prior work address different pieces of this problem:
+\begin{itemize}
+  \item \textbf{Application-layer UDP redundancy (\emph{Eloquent})}~\cite{li2024eloquent} sends each newly generated token in a UDP datagram and piggybacks up to 10 older unacknowledged tokens onto every packet. This eliminates head-of-line blocking under moderate loss, but pays $5.5\text{--}8.9\times$ redundant token copies even on lossless links and inflates wire traffic on congested bottlenecks.
+  \item \textbf{Client-side playout pacing (\emph{Andes})}~\cite{liu2024andes} introduces a token-delivery Quality-of-Experience (QoE) model and smooths generation jitter with a small receiver playout buffer, but assumes a reliable network path and does not coordinate transport-layer redundancy with buffer occupancy.
+\end{itemize}
+
+A natural question arises: \emph{can a simple, buffer-aware redundancy controller strictly dominate both reactive retransmission and static piggybacking on real Linux networks, while remaining fair to competing TCP traffic and practical for multi-tenant LLM servers?}
+
+Answering this question rigorously requires resolving several methodological pitfalls common in transport evaluations:
+\begin{enumerate}
+  \item \textbf{Fair pacing isolation:} Comparing paced UDP against unpaced TCP conflates playout buffering with transport gains. We apply the \emph{exact same} playout pacer to every protocol---TCP CUBIC, TCP BBR, QUIC CUBIC, QUIC BBR, retransmission-only UDP, fixed-$k$ UDP, Eloquent, and ours---in both \emph{raw} and \emph{paced} modes.
+  \item \textbf{Loopback emulation artifacts:} Applying \texttt{tc netem rate} on Linux \texttt{lo} conflates bidirectional traffic and produces spurious stalls. Using isolated \texttt{ip netns} \texttt{veth} pairs with a root Token Bucket Filter (\texttt{tbf}) eliminates this artifact (Section~\ref{sec:a4}).
+  \item \textbf{Disjoint tuning and statistical rigor:} Controller parameters are frozen on disjoint tuning (\texttt{1000..1019}) and validation (\texttt{2000..2019}) seeds before evaluating on held-out seeds (\texttt{0..29}, $n=30$), reporting 95\% percentile bootstrap confidence intervals, exact Clopper--Pearson 95\% upper bounds ($\text{UB}_{95} = 9.5\%$ at $0/30$ stalled runs), and paired Wilcoxon tests with Holm--Bonferroni correction.
+\end{enumerate}
+
+\paragraph{Contributions.}
+\begin{itemize}
+  \item \textbf{RTT-Normalized Buffer-Aware Controller (\texttt{b1\_tuned}):} We refine buffer-aware adaptive redundancy with RTT-normalized runway scaling, per-hole fast-retransmission cooldowns, a strictly causal online arrival-rate pacer (\texttt{pace\_timeline\_online}), and optional RFC~5348 TFRC equation-based congestion control (\texttt{b1\_tfrc}).
+  \item \textbf{Comprehensive Real-Linux Kernel Evaluation:} Over $17{,}000$ isolated \texttt{veth} namespace trials covering all 11 synthetic network conditions, real QUIC (\texttt{aioquic} CUBIC/BBR), tuned Linux TCP (RACK/TLP, \texttt{thin\_linear\_timeouts}, \texttt{rto\_min=50ms}), a complete fixed-$k$ ($0\dots9$) Pareto frontier, realistic $20\text{--}50\text{ tok/s}$ generation rates, RTT ($10\text{--}400\text{ ms}$), continuous-time bursts, bandwidth/queue matrices (\texttt{FIFO}/\texttt{fq\_codel}), jitter/reordering, mid-stream outages ($0.2\text{--}5\text{ s}$), live Mahimahi LTE driving traces, 1--20 stream TCP fairness, pure congestive loss, single-process server concurrency ($1{,}000$ streams), and OpenSSL AEAD encryption overhead.
+  \item \textbf{Simulator Bounds and Edge Cases:} Systematic FEC baselines (XOR, Reed--Solomon, sliding-window), clairvoyant offline oracle bounds, rule-by-rule ablations, contextual bandit comparison, irregular LLM generation (reasoning pauses, tool calls, speculative chunks), multi-language UTF-8 token sizes, packet aggregation, and adversarial feedback defense.
+\end{itemize}
+
+% ============================================================================
+\section{Related Work}
+
+\textbf{LLM Token Transport and QoE.} Eloquent~\cite{li2024eloquent} pioneered UDP token piggybacking to mask bursty packet drops during LLM streaming, demonstrating sharp tail-latency improvements over TCP. However, its always-on window of up to 10 unacknowledged tokens sends $>5\times$ redundancy even when loss is zero and omits congestion control. Andes~\cite{liu2024andes} formalizes token-level streaming QoE ($\text{QoE} = 1 - S_{\text{delay}}/S_{\text{whole}}$) and client playout buffering, focusing on GPU server scheduling rather than lossy transport. Our work unifies both perspectives: receiver buffer runway directly governs sender-side proactive redundancy.
+
+\textbf{Low-Latency Transport, FEC, and QUIC.} QUIC~\cite{rfc9000} removes cross-stream head-of-line blocking, yet a single LLM response is inherently an ordered token stream; within one QUIC stream, packet loss still stalls later tokens until 1-RTT recovery completes. Unreliable QUIC datagrams~\cite{rfc9221} provide an attractive encrypted deployment vehicle for our framing (Section~\ref{sec:deploy}). Forward Error Correction (block Reed--Solomon, sliding-window XOR) is widely used in real-time video~\cite{holmer2013google}, but at LLM token rates ($20\text{--}90\text{ tok/s}$), waiting for a coding block of $K$ tokens adds multi-token decoding delay that degrades interactive stalls (confirmed in Section~\ref{sec:sim-studies}). For congestion friendliness, RFC~5348 TFRC~\cite{rfc5348} provides an equation-based rate bound that we evaluate directly against fixed rate caps in Section~\ref{sec:fairness}.
+
+% ============================================================================
+\section{System and Controller Design}
+
+\subsection{Shared Protocol Core and Wire Format}
+To prevent drift between simulation and real-kernel experiments, all protocol state resides in clock-injected Python modules executed identically by our discrete-event simulator (\texttt{src/sim.py}) and separate-process Linux endpoints (\texttt{src/endpoint\_cli.py}):
+\begin{itemize}
+  \item \textbf{\texttt{DATA} packets:} 16-byte binary header (type, packet sequence number, send timestamp, token count) plus 3-byte per-token framing (token ID, UTF-8 length) and raw UTF-8 token bytes. Carrying $k$ extra tokens adds only $\approx 7.5\text{ B}$ per English token rather than a full IP+UDP+header ($44\text{ B}$), making piggybacking far more byte-efficient than sending separate duplicate packets (\texttt{dup}).
+  \item \textbf{\texttt{FEEDBACK} packets:} 43-byte messages sent periodically ($30\text{ ms}$) and on events (first packet, sequence gap, hole filled), carrying cumulative ACK, highest token seen, playout buffer level (\texttt{buffer\_ms}), echoed send timestamp, a 64-bit token SACK mask, and a 64-bit packet-sequence receive mask. Periodic heartbeats set a \texttt{NO\_ECHO} sentinel (\texttt{0xFFFFFFFF}) so idle gaps never poison RFC~6298 \texttt{SRTT} estimates.
+  \item \textbf{Token-Bucket Pacing and TFRC:} Outgoing packets pass through a byte-level token bucket (default $120\text{ kbps}$, or dynamic RFC~5348 TFRC rate in \texttt{b1\_tfrc}). When the bucket binds, proactive duplicates are shed first, confirmed holes are preserved, and the newly generated token is never dropped.
+\end{itemize}
+
+\subsection{Buffer-Aware Adaptive Controller (\texttt{b1\_tuned})}
+From the 64-packet forward sequence mask---which is immune to reverse-path feedback drops---the sender maintains an EWMA-smoothed forward loss rate $p$, mean consecutive drop burst length $b$ (including any open drop run), RFC~6298 \texttt{SRTT}, and receiver \texttt{buffer\_ms}. At each token transmission:
+\begin{enumerate}
+  \item \textbf{Zero-cost clean path:} If $p < p_{\text{floor}}$ ($0.005$), proactive redundancy $k_{\text{pro}} = 0$, guaranteeing near-zero overhead on clean networks.
+  \item \textbf{Burst-proportional base redundancy:} Otherwise, $k_{\text{base}} = 1 + \lceil m_b \cdot b \rceil$ ($m_b = 1.5$ default, tuned to $k_{\max} = 4$ in \texttt{b1\_tuned}).
+  \item \textbf{RTT-normalized buffer runway:} A fixed millisecond buffer threshold under-protects high-RTT links where 1-RTT retransmission takes $200\text{ ms}$ and over-protects low-RTT links where recovery takes $20\text{ ms}$. We scale thresholds by \texttt{SRTT}: when $\texttt{buffer\_ms} > \alpha_{\text{safe}}\cdot\text{SRTT}$ ($\alpha_{\text{safe}} = 2.5$ in \texttt{b1\_tuned}), proactive redundancy halves; when $\texttt{buffer\_ms} < \max(100\text{ ms}, 1.5\cdot\text{SRTT})$ or $\text{SRTT} > 100\text{ ms}$ with insufficient runway, redundancy doubles up to $k_{\max}$. In \emph{raw} mode (no playout buffer), buffer scaling is disabled.
+  \item \textbf{Holes-first packing with per-hole cooldown:} Already ACKed/SACKed tokens are never repeated. Confirmed sequence holes ($< \texttt{highest\_seen}$) are packed earliest-first to clear head-of-line blocks, guarded by a 1-RTT per-hole cooldown so fast retransmissions cannot flood a lossy link before feedback returns. Remaining slots up to $k$ carry the newest unacknowledged tokens.
+\end{enumerate}
+
+\paragraph{Strictly Causal Online Playout Pacer.}
+Earlier course prototypes paced tokens at $0.8\times\texttt{trace\_rate}$ using an oracle trace mean rate. To eliminate future knowledge, \texttt{pace\_timeline\_online} buffers token~0 for $50\text{ ms}$ and estimates the token arrival rate causally online via an EWMA of inter-arrival intervals over contiguous received tokens, releasing tokens smoothly at $0.8\times\hat{r}(t)$ (with an adaptive buffer-following variant evaluated in Experiment~E2).
+
+\paragraph{RFC~5348 TFRC Rate Limiter (\texttt{b1\_tfrc}).}
+To test true TCP-friendly congestion control beyond a fixed cap, \texttt{b1\_tfrc} dynamically sets the sender token-bucket rate from the RFC~5348 throughput equation:
+\[
+  X_{\text{TFRC}} = \frac{s}{R\sqrt{\frac{2p}{3}} + t_{\text{RTO}}\left(3\sqrt{\frac{3p}{8}}\right)p\left(1+32p^2\right)},
+\]
+clamped to $[24\text{ kbps}, 120\text{ kbps}]$ so the base token stream cannot starve while excess proactive redundancy yields immediately under congestion.
+
+% ============================================================================
+\section{Experimental Methodology}
+
+\subsection{Testbed, Workloads, and Baselines}
+\textbf{Isolated Linux Kernel Testbed.} All real-kernel runs execute on Ubuntu Linux (Python 3.12, kernel \texttt{tcp\_cubic} and \texttt{tcp\_bbr}) across parallel isolated network namespaces (\texttt{pub\_s}$w$ $\leftrightarrow$ \texttt{pub\_c}$w$) linked by \texttt{veth} pairs with TSO/GSO/GRO disabled, ARP pre-warmed, ephemeral OS-assigned ports, and symmetric root \texttt{tbf} ($15{,}400\text{ B}$ burst) + child \texttt{netem} shaping. Server and client run as separate OS processes synchronized by a monotonic start timestamp. Every trial flushes and \texttt{fsync}s row-by-row for crash safety.
+
+\textbf{LLM Token Traces.} Primary trials use 6 real medium traces (300 tokens each) recorded from local Ollama (\texttt{llama3.2:1b} $\approx 86.6\text{ tok/s}$, \texttt{qwen2.5:1.5b} $\approx 98.7\text{ tok/s}$). Because hosted frontier models stream slower, Experiment~D1/D2 explicitly evaluates realistic $20$, $35$, and $50\text{ tok/s}$ rates on real Linux, while simulator studies D4--D6 test reasoning pauses ($1.2\text{ s}$), tool calls ($2.0\text{ s}$), speculative 4-token chunks, response lengths ($50\text{--}2{,}000$ tokens), and multi-language UTF-8 token sizes (English, Chinese, Python, Urdu).
+
+\textbf{Network Conditions.} We evaluate 11 standard conditions: \#1 clean ($0\%$ loss, $50\text{ ms}$ RTT), \#2--\#4 Bernoulli $1\%, 3\%, 5\%$, \#5--\#7 Gilbert--Elliott (GE) $5\%$ loss with mean burst lengths $b \in \{2, 4, 8\}$, \#8--\#10 GE $5\%, b=4$ at RTT $20, 100, 200\text{ ms}$, and \#11 $1\text{ Mbps}$ bottleneck at GE $5\%, b=4, 50\text{ ms}$ RTT; plus full sweeps over RTT ($10\text{--}400\text{ ms}$), continuous-time bursts ($50\text{--}500\text{ ms}$), bandwidth ($0.25\text{--}20\text{ Mbps}$) $\times$ queue (\texttt{FIFO}/\texttt{fq\_codel}, $1/8$ BDP), jitter/reordering, mid-stream outages ($0.2\text{--}5\text{ s}$), and three public Mahimahi cellular LTE driving traces.
+
+\textbf{Baselines.} We compare against Linux kernel \texttt{tcp\_cubic}, \texttt{tcp\_bbr}, tuned Linux TCP (\texttt{thin\_linear\_timeouts=1}, RACK/TLP, \texttt{rto\_min=50ms}), real QUIC (\texttt{aioquic 1.11.0} with CUBIC and BBR congestion controllers), \texttt{retx\_only} (1-RTT fast hole retx + RTO, zero proactive copies), \texttt{dup} (blind $2\times$ separate-packet duplication), \texttt{fixed0..fixed9} (complete fixed-$k$ piggybacking sweep), \texttt{eloquent} (always-on $k \le 9$ piggybacking), and \texttt{full} (original unrevised 5-rule spec).
+
+\textbf{Unified Stall Metric and Statistics.} A stall occurs on token $i \ge 1$ when $\texttt{display\_t}[i] - \texttt{display\_t}[i-1] > \max(\texttt{gen\_gap}_i, 200\text{ ms}) + 10\text{ ms}$, subtracting LLM generation pauses so only network-induced freezes are counted. \texttt{stall\_ratio} is excess stalled time divided by total display duration. All primary cells use $n=30$ held-out trials with 95\% percentile bootstrap CIs ($10{,}000$ resamples), exact Clopper--Pearson 95\% upper bounds ($\text{UB}_{95}$), and paired Wilcoxon tests with Holm--Bonferroni correction. Controller hyperparameters in \texttt{configs/b1\_tuned.json} ($k_{\max}=4, \alpha_{\text{safe}}=2.5, \text{RTT}_{\text{high}}=100\text{ ms}$) were selected exclusively on disjoint tuning/validation seeds (\texttt{1000..2019}).
+
+% ============================================================================
+\section{Real-Linux Kernel Evaluation}
+
+\subsection{Diagnosing Loopback Emulation Artifacts (A4)}
+\label{sec:a4}
+Earlier prototype runs on Linux \texttt{lo} with \texttt{tc netem rate 1mbit} exhibited an unexplained $2.57\%$ raw stall on Condition~\#11 where the simulator predicted $0.12\%$. Experiment~A4 (Table~\ref{tab:linux-a4}, $360$ runs, $100\%$ delivery) isolates the root cause: moving from \texttt{lo} to isolated \texttt{veth} cuts \texttt{full} raw stall from $2.57\%$ to $0.99\%$, and replacing \texttt{netem rate} with a root \texttt{tbf} shaper drops it to \textbf{$0.07\%$} ($1/30$ runs, $\text{UB}_{95}=14.9\%$), matching simulation while \texttt{tcp\_cubic} remains at $24.58\%$ ($16/30$). All subsequent Linux experiments use isolated \texttt{veth} + root \texttt{tbf}.
+
+\subsection{Core Matrix, QUIC, and All 11 Conditions (A1--A3, A9)}
+Tables~\ref{tab:linux-tier1-paced}, \ref{tab:linux-tier1-raw}, and \ref{tab:linux-all11-paced} present our complete $n=30$ real-Linux evaluation across all 11 network conditions ($6{,}420$ trials across A1, A2, A3, and A9; $100\%$ delivery):
+\begin{itemize}
+  \item \textbf{Clean and independent loss (\#1--\#4):} All protocols achieve $0.00\%$ paced stall ($\text{UB}_{95}=9.5\%$), but \texttt{b1\_tuned} sends only $0.03\times$ redundancy on \#1 ($52.3\text{ B/tok}$) and $0.49\times$ on \#4 ($66.5\text{ B/tok}$), compared to $1.29\times$ ($119\text{ B/tok}$) for \texttt{dup} and $5.51\text{--}5.55\times$ ($96\text{ B/tok}$) for \texttt{eloquent}.
+  \item \textbf{Bursty loss (\#5--\#7):} On severe 8-packet bursts (\#7, paced), \texttt{b1\_tuned} holds stall to \textbf{$0.03\%$} ($0.42\times$, $58.1\text{ B/tok}$) versus \texttt{retx\_only} $3.33\%$ ($0.99\times$), \texttt{tcp\_bbr} $13.89\%$ ($p_{\text{raw}}=0.0078$), and \texttt{tcp\_cubic} $26.65\%$ ($p_{\text{raw}}=0.0011$). Even without pacing (raw \#7), \texttt{b1\_tuned} achieves $0.98\%$ at $0.88\times$ ($59.9\text{ B/tok}$), matching \texttt{dup} ($0.99\%$) at half the wire bytes ($119.4\text{ B/tok}$).
+  \item \textbf{High RTT (\#9--\#10) and QUIC (A3):} At $200\text{ ms}$ RTT (\#10, paced), \texttt{b1\_tuned} achieves \textbf{$0.26\%$} stall ($3/30$, $1.21\times$, $62.1\text{ B/tok}$, TTFT $191.7\text{ ms}$) and \texttt{b1} achieves $0.15\%$ ($2/30$, $2.08\times$), outperforming \texttt{dup} ($0.65\%$, $12/30$, $120.8\text{ B/tok}$, $p_{\text{raw}}=0.048$), \texttt{quic\_cubic} ($1.50\%$, TTFT $747\text{ ms}$), \texttt{quic\_bbr} ($1.74\%$, TTFT $399\text{ ms}$), \texttt{tcp\_bbr} ($3.77\%$), and \texttt{tcp\_cubic} ($5.22\%$, TTFT $628\text{ ms}$). Notably, QUIC removes TCP's handshake/RTO extremes on \#6/\#7/\#11, yet still suffers single-stream head-of-line blocking and handshake inflation on \#10 ($8.24\text{--}8.98\%$ raw stall).
+  \item \textbf{1~Mbps bottleneck (\#11):} \texttt{b1} achieves $0.00\%$ paced stall ($0.47\times$, $60.6\text{ B/tok}$) and \texttt{b1\_tuned} $0.28\%$ ($0.36\times$, $59.2\text{ B/tok}$), vs.\ \texttt{dup} $0.82\%$, \texttt{tcp\_cubic} $8.28\%$, and \texttt{tcp\_bbr} $8.89\%$.
+\end{itemize}
+
+\subsection{Strict Pareto Dominance Over Fixed-$k$ and Tuned TCP (A5, A6)}
+Experiment~A5 (Table~\ref{tab:linux-a5-pareto}, $800$ real-Linux runs) sweeps every static piggybacking depth $k \in \{0\dots9\}$ on \#10 (paced): stall decreases from $2.33\%$ ($k=0$) to a minimum of $0.49\%$ at $k=7$ ($6.92\times$ redundancy, $107.8\text{ B/tok}$). Both \texttt{b1\_tuned} ($0.26\%$ at $1.21\times$, $62.1\text{ B/tok}$) and \texttt{b1} ($0.15\%$ at $2.08\times$, $69.0\text{ B/tok}$) lie \textbf{strictly below and to the left of the entire fixed-$k$ Pareto frontier}, cutting redundancy by $5.7\times$ while achieving nearly half the stall of the best fixed-$k$.
+
+Experiment~A6 (Table~\ref{tab:linux-a6-tcp}, $720$ runs) tests whether kernel TCP tuning closes the gap. Enabling \texttt{tcp\_thin\_linear\_timeouts=1}, RACK+TLP (\texttt{tcp\_recovery=1}), and \texttt{rto\_min=50ms} reduces CUBIC's stall on \#7 from $26.65\%$ to $12.85\%$ and on \#10 from $5.22\%$ to $1.57\%$, but tuned CUBIC and tuned BBR still experience $1.57\text{--}12.85\%$ stalls across \#6, \#7, and \#10, confirming that proactive redundancy is needed beyond thin-stream TCP tuning.
+
+\subsection{Realistic Token Rates and Strictly Causal Online Pacing (D1, D2)}
+At realistic frontier-LLM rates of $20$, $35$, and $50\text{ tok/s}$ on real Linux \#10 (Table~\ref{tab:linux-d1-d2}, $3{,}240$ runs), \texttt{b1\_tuned} holds stall to $0.27\% / 0.04\% / 0.11\%$ (known-rate paced) and $0.24\% / 0.04\% / 0.11\%$ (strictly causal online paced), versus $4.52\text{--}5.98\%$ for \texttt{tcp\_bbr} and $8.46\text{--}13.17\%$ for \texttt{tcp\_cubic}. Across all 9 rate$\times$condition cells, \texttt{pace\_timeline\_online} shows no statistically significant stall penalty versus oracle known-rate pacing ($p_{\text{Holm}} \ge 0.378$ everywhere) while delivering slightly faster completion (TTLT).
+
+\subsection{Dynamic Networks, Extremes, and Real Cellular Traces (B3, C2--C7)}
+\begin{itemize}
+  \item \textbf{RTT sweep $10\text{--}400\text{ ms}$ (C2, Table~\ref{tab:linux-c2-rtt}):} Across $1{,}120$ Linux runs, \texttt{b1\_tuned} holds $0.00\%$ stall through $100\text{ ms}$ and just $1.07\%$ at $400\text{ ms}$ ($64.9\text{ B/tok}$) versus \texttt{dup} $3.60\%$ ($118.4\text{ B/tok}$), \texttt{tcp\_bbr} $9.85\%$, and \texttt{tcp\_cubic} $10.05\%$.
+  \item \textbf{Changing network state (B3, $300$ runs):} Under live \texttt{tc netem change} cycling $0\% \to 5\% \to 15\% \to 0\%$ every $1\text{ s}$ or $3\text{ s}$, \texttt{b1\_tuned} achieves $0.00\%$ paced stall at $0.39\times / 0.15\times$ redundancy versus $1.41\text{--}1.46\times$ for \texttt{dup} and $3.29\%$ stall for \texttt{tcp\_bbr} ($3\text{ s}$ dwell).
+  \item \textbf{Continuous-time burst loss (C3, Table~\ref{tab:linux-c3-time}):} Removing packet-count GE bias by driving 5\% duty-cycle blackouts of $50\text{--}500\text{ ms}$, \texttt{b1\_tuned} matches \texttt{dup} and \texttt{eloquent} stall ($0.00\%, 0.04\%, 0.61\%, 5.38\%$) at $0.41\text{--}0.49\times$ redundancy versus $1.33\text{--}1.52\times$ (\texttt{dup}) and $5.62\text{--}6.24\times$ (\texttt{eloquent}).
+  \item \textbf{Bandwidth $\times$ queue matrix (C4, $1{,}600$ runs):} Across $0.25\text{--}20\text{ Mbps} \times \{\texttt{FIFO}, \texttt{fq\_codel}\} \times \{1, 8\text{ BDP}\}$, \texttt{b1\_tuned} achieves $0.00\%$ stall on all ten 1-BDP cells (at $0.25\text{ Mbps}$ FIFO: \texttt{dup} $10.00\%$, \texttt{tcp\_bbr} $14.66\%$, \texttt{tcp\_cubic} $37.45\%$).
+  \item \textbf{Jitter and reordering (C6, $720$ runs):} \texttt{b1\_tuned} maintains $0.00\%$ stall across $5/20/50\text{ ms}$ jitter and $1/3/5\%$ reordering, sending $0.00\times$ redundancy under $5\text{ ms}$ jitter and all reordering levels, and transparently rising to $0.37\times / 1.18\times$ under extreme $20 / 50\text{ ms}$ jitter (an honest limitation we discuss in Section~\ref{sec:limitations}).
+  \item \textbf{Mid-stream outages (C7, Table~\ref{tab:linux-c7-outage}):} Under $0.2\text{--}5.0\text{ s}$ total blackholes, \texttt{b1\_tuned} suffers $0.85\%$ stall on a $0.5\text{ s}$ outage vs.\ $10.1\text{--}10.7\%$ for TCP; on a $5.0\text{ s}$ outage it resumes immediately upon link restoration ($\text{TTLT}=8.96\text{ s}$) whereas TCP suffers exponential RTO backoff ($\text{TTLT}=12.0\text{ s}$).
+  \item \textbf{Real Mahimahi LTE driving traces (C5, Table~\ref{tab:linux-c5}):} Replaying empirical $200\text{ ms}$ capacity traces and handover fades from AT\&T ($786\text{ s}$), T-Mobile ($475\text{ s}$), and Verizon ($140\text{ s}$) LTE drives ($540$ real-Linux runs, $100\%$ delivery), both \texttt{b1\_tuned} and \texttt{b1\_tfrc} achieve \textbf{$0.00\%$ paced stall across all three carriers} ($0/45$ runs total) at only $0.08\text{--}0.19\times$ redundancy ($53.3\text{--}54.5\text{ B/tok}$---$35\%$ less wire traffic than TCP's $84.2\text{--}84.5\text{ B/tok}$ and $53\%$ less than \texttt{dup}'s $115\text{ B/tok}$), while \texttt{tcp\_bbr} stalls $0.60\%$ (T-Mobile) and $0.51\%$ (Verizon) paced and $2.13\text{--}6.41\%$ raw vs.\ $1.15\text{--}4.26\%$ raw for \texttt{b1\_tuned}.
+\end{itemize}
+
+\subsection{Congestion Control, Multi-Stream Fairness, and Queue Impact (G1--G5)}
+\label{sec:fairness}
+\begin{itemize}
+  \item \textbf{1--20 concurrent streams (G1, Table~\ref{tab:linux-g1}):} Over $60\text{ s}$ runs on a 1~Mbps bottleneck, $20\times$ \texttt{b1\_tuned} streams leave $44.3\%$ of solo throughput to CUBIC and $51.9\%$ to BBR at $0.08\%$ token stall, whereas $20\times$ \texttt{eloquent} drags BBR down to $29.6\%$. At 5~Mbps, $20\times$ \texttt{b1\_tuned} leaves $78.0\%$ to CUBIC and $88.6\%$ to BBR.
+  \item \textbf{RFC~5348 TFRC trade-off (G2, Table~\ref{tab:linux-g2}):} Under severe $0.5\text{ Mbps}$ saturation with 10--20 concurrent streams, \texttt{b1\_tfrc} yields more bandwidth to competing TCP BBR ($0.278\text{ vs.\ }0.208\text{ Mbps}$ at $10\times$; $0.171\text{ vs.\ }0.131\text{ Mbps}$ at $20\times$) and cuts UDP load by $\approx 33\%$, at the direct cost of higher token stalls ($22.6\text{--}31.5\%$ vs.\ $1.4\text{--}2.9\%$) because TFRC throttles below the token-generation + retransmission floor when congestive loss is severe. At 1~Mbps, fixed-cap \texttt{b1\_tuned} already matches \texttt{b1\_tfrc}'s TCP fairness while keeping token stall near $0.0\text{--}0.3\%$.
+  \item \textbf{Pure congestive loss (G3, Table~\ref{tab:linux-g3}):} With $0\%$ random loss and pure FIFO/fq\_codel queue overflow against saturating \texttt{iperf3} CUBIC, \texttt{b1\_tuned} achieves $0.00\%$ stall ($1.24\times$ on $0.5\text{ Mbps}$ FIFO; $0.15\times$ on $1\text{ Mbps}$ \texttt{fq\_codel}) versus $4.55\%$ for \texttt{dup} and $2.45\%$ for \texttt{retx\_only}.
+  \item \textbf{Mixed RTTs (G4) and latency impact (G5, Table~\ref{tab:linux-g5-latency}):} Across $20\text{--}200\text{ ms}$ RTTs, $10\times$ \texttt{b1\_tuned} streams consistently leave $66\text{--}67\%$ to CUBIC and $74\%$ to BBR. Sharing a 1~Mbps FIFO link with a $30\text{ ms}$ VoIP/ICMP probe stream, $1\times\text{--}5\times$ \texttt{b1\_tuned} adds only $+0.0\text{--}0.1\text{ ms}$ p95 queue delay versus $+846\text{ ms}$ for bulk TCP CUBIC.
+\end{itemize}
+
+\subsection{Rule Ablation, Server Scalability, and Encryption (B2, H1, H3)}
+\label{sec:deploy}
+Table~\ref{tab:linux-b2} (real Linux B2, $n=20$ per arm, $100\%$ delivery) and Table~\ref{tab:b2-ablation} (simulator B2) isolate each controller rule's contribution on real kernel sockets:
+\begin{itemize}
+  \item \textbf{Holes-first packing is essential for stall prevention:} Removing confirmed-hole prioritization (\texttt{b1\_no\_holes}) causes real-Linux Condition~\#10 paced stall to jump \textbf{15$\times$} from $0.23\%$ ($2/20$) to \textbf{$3.55\%$ $[2.31, 4.95]$} ($16/20$ stalled; raw stall jumps from $6.44\%$ to $11.57\%$).
+  \item \textbf{Buffer-aware scaling drives bandwidth savings:} Removing playout-buffer scaling (\texttt{b1\_no\_buf}) quadruples real-Linux Condition~\#7 redundancy ($0.27\times \to 1.07\times$) and nearly doubles Condition~\#10 redundancy ($1.06\times \to 1.98\times$, $60.7 \to 68.3\text{ B/tok}$) while worsening stall ($0.23\% \to 0.51\%$).
+  \item \textbf{Rate-limiter and TFRC on non-congested paths:} Removing the token bucket (\texttt{b1\_no\_bucket}) introduces $0.29\%$ paced stall on \#7 ($3/20$ vs.\ $0/20$). Notably, on non-congested $10\text{ Mbps}$ links, \texttt{b1\_tfrc} achieves $0.00\%$ stall ($0.21\times$) on \#7 and $0.15\%$ ($0.40\times$, $57.2\text{ B/tok}$) on \#10, showing that TFRC is highly efficient when loss is non-congestive and only degrades under heavy multi-stream saturation (Experiment~G2).
+\end{itemize}
+
+In our real-Linux server scalability benchmark (H1, Table~\ref{tab:linux-h1}), a single Python process multiplexing $1{,}000$ concurrent \texttt{b1\_tuned} streams on one UDP socket consumes just $1.69\text{ ms}$ CPU/stream and $58.1\text{ MB}$ RSS ($59{,}063\text{ pkt/s}$). Adding OpenSSL AEAD encryption (\texttt{AES-128-GCM} or \texttt{ChaCha20-Poly1305}, H3, Table~\ref{tab:linux-h3-crypto}) adds $24\text{ B/pkt}$ ($76.2\text{ B/tok}$, still below plaintext TCP's $84\text{ B/tok}$) and only $+0.0009\text{--}0.0012\text{ ms}$ TTFT.
+
+% ============================================================================
+\section{Simulator Bounds, FEC, and Edge Cases}
+\label{sec:sim-studies}
+
+To probe design space beyond kernel emulation, our simulator suite (\texttt{results\_sim/}) establishes five key findings:
+\begin{enumerate}
+  \item \textbf{Systematic FEC fails for low-rate token streams (A8, Table~\ref{tab:a8-fec}):} Block XOR ($K=2$), Reed--Solomon RS(4,2)/RS(4,4), and sliding-window FEC ($W=4$) all suffer $22.4\text{--}29.4\%$ stalls on \#10 because waiting for parity blocks delays token recovery, whereas direct token piggybacking delivers every token immediately on first copy arrival.
+  \item \textbf{Gap to clairvoyant offline oracle (B6, Table~\ref{tab:b6-oracle}) and contextual bandits (B9):} An omniscient oracle that retransmits only packets it knows will drop achieves $0.00\%$ stall at $0.052\text{--}0.056\times$ redundancy. Online \texttt{b1\_tuned} closes the stall gap on \#1--\#7/\#11 at $\approx 0.45\text{--}0.52\times$ redundancy; a contextual bandit (\texttt{b9\_bandit}, trained on disjoint seeds \texttt{1000..1019}) matches \texttt{b1\_tuned} on \#1/\#4/\#6/\#7/\#11 and further lowers simulated \#10 stall from $1.13\%$ to $0.14\%$ at $0.85\times$ redundancy.
+  \item \textbf{Eloquent's original severe-loss regime (A7):} Under extreme 50\% loss ($p_{\text{stay\_good}}=0.5, q_{\text{stay\_bad}}=0.5, 400\text{ ms}$ RTT), \texttt{b1} cuts stall to $27.5\%$ ($6.57\times$) vs.\ \texttt{eloquent} $43.8\%$ ($10.09\times$), \texttt{tcp} $53.9\%$, and \texttt{dup} $58.9\%$.
+  \item \textbf{Irregular generation, response length, and multi-language payloads (D4--D6, E2, H4):} Across $1.2\text{ s}$ reasoning pauses, $2.0\text{ s}$ tool calls, and 4-token speculative chunks, \texttt{b1} maintains $0.00\text{--}0.45\%$ network stall vs.\ $8.6\text{--}27.3\%$ for TCP. On 1{,}000--2{,}000 token responses at \#10, stall drops to $0.03\text{--}0.06\%$. Across English ($4.5\text{ B}$), Chinese ($7.0\text{ B}$), Python ($7.4\text{ B}$), and Urdu ($8.6\text{ B}$), wire overhead stays $61.4\text{--}67.6\text{ B/tok}$ vs.\ $118\text{--}127\text{ B/tok}$ for \texttt{dup}. Aggregating tokens over $20\text{ ms}$ (H4) cuts wire bytes nearly in half ($63.0 \to 32.7\text{ B/tok}$) with only $0.02\%$ stall and $+33\text{ ms}$ TTFT. An adaptive buffer-following pacer (E2, Table~\ref{tab:e2-adaptive}) trims TTLT by $\approx 11\%$ without increasing stalls.
+  \item \textbf{Feedback robustness (B8) and adversarial abuse (H5):} Performance remains stable up to $20\%$ reverse-path feedback loss. Without defense, spoofed $100\%$ loss reports trigger $9.81\times$ sender amplification; HMAC authentication, monotonic feedback sequence numbers, and range clamping hold amplification at $1.00\times$ ($100/100$ spoofed packets rejected).
+\end{enumerate}
+
+% ============================================================================
+\section{Limitations and Future Work}
+\label{sec:limitations}
+
+We highlight three honest boundaries of our evaluation:
+\begin{enumerate}
+  \item \textbf{Extreme jitter sensitivity:} Because packet-loss detection uses a 64-packet receive mask, severe reordering/jitter ($20\text{--}50\text{ ms}$ in C6) can transiently inflate estimated loss, raising redundancy to $0.37\text{--}1.18\times$ even with $0\%$ true loss (zero stall, zero harm to TCP, but avoidable with a jitter-aware reorder threshold).
+  \item \textbf{TFRC under severe saturation:} RFC~5348 TFRC (\texttt{b1\_tfrc}) improves TCP share at $0.5\text{ Mbps}$ with 10--20 streams but induces $22\text{--}31\%$ token stalls when congestion loss pushes the TFRC cap below the token-generation floor. Hybrid pacing that caps only \emph{proactive redundancy} via TFRC while reserving base-stream rate is a promising next step.
+  \item \textbf{Live wide-area wireless deployment:} While our evaluation includes real Linux kernel stacks, QUIC, and replayed empirical Mahimahi LTE driving traces, end-to-end validation over commercial 5G/Wi-Fi paths through carrier NATs and firewalls (e.g., via WebTransport / QUIC Datagrams~\cite{rfc9221}) remains important future work.
+\end{enumerate}
+
+% ============================================================================
+\section{Conclusion}
+
+Buffer-aware adaptive redundancy resolves the tension between TCP's head-of-line stalls and Eloquent's always-on bandwidth waste. By tying proactive token piggybacking to forward-path burst length and RTT-normalized receiver playout runway---and pairing it with a strictly causal online pacer and bounded rate control---\texttt{b1\_tuned} strictly dominates the real-Linux fixed-$k$ Pareto frontier, outperforms kernel TCP CUBIC, TCP BBR, tuned TCP, and QUIC under bursty and high-RTT loss, cuts wire overhead in half relative to $2\times$ duplication, remains friendly to competing TCP and latency-sensitive flows, and scales cleanly on commodity servers.
+
+% ============================================================================
+\begin{thebibliography}{9}
+\small
+\bibitem{li2024eloquent}
+Y.~Li et al., ``Eloquent: Low-Latency LLM Token Streaming over Unreliable Networks,'' 2024.
+
+\bibitem{liu2024andes}
+J.~Liu et al., ``Andes: Defining and Enhancing Quality-of-Experience in LLM-Based Text Streaming Services,'' \emph{arXiv:2404.16283}, 2024.
+
+\bibitem{rfc9000}
+J.~Iyengar and M.~Thomson, ``QUIC: A UDP-Based Multiplexed and Secure Transport,'' RFC~9000, 2021.
+
+\bibitem{rfc9221}
+T.~Pauly, E.~Kinnear, and D.~Schinazi, ``An Unreliable Datagram Extension to QUIC,'' RFC~9221, 2022.
+
+\bibitem{rfc5348}
+S.~Floyd, M.~Handley, J.~Padhye, and J.~Widmer, ``TCP Friendly Rate Control (TFRC): Protocol Specification,'' RFC~5348, 2008.
+
+\bibitem{rfc6298}
+V.~Paxson, M.~Allman, J.~Chu, and M.~Sargent, ``Computing TCP's Retransmission Timer,'' RFC~6298, 2011.
+
+\bibitem{rfc8312}
+I.~Rhee, L.~Xu, S.~Ha, A.~Zimmermann, L.~Eggert, and R.~Scheffenegger, ``CUBIC for Fast Long-Distance Networks,'' RFC~8312, 2018.
+
+\bibitem{holmer2013google}
+S.~Holmer et al., ``A Google Congestion Control Algorithm for Real-Time Communication,'' IETF Draft, 2013.
+\end{thebibliography}
+
+% ============================================================================
+\clearpage
+\appendix
+\section{Complete Real-Linux and Simulator Tables}
+\input{pub_linux_tables.tex}
+\input{pub_sim_tables.tex}
+
+\end{document}

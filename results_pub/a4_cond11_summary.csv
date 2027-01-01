@@ -1,0 +1,13 @@
+link_cfg,protocol,display_mode,n,stall_mean_pct,stall_ci_lo_pct,stall_ci_hi_pct,stalled_runs,stall_prob_ub95_pct,gap_p99_ms,redundancy,delivered_fraction
+lo_netem_1000,eloquent,raw,30,3.424,0.947,7.107,9,46.51,59.79,6.249,1.0
+lo_netem_1000,full,raw,30,2.566,0.339,5.662,5,31.9,49.88,3.14,1.0
+lo_netem_1000,tcp_cubic,raw,30,25.223,15.958,34.919,25,93.19,85.52,0.019,1.0
+veth_netem_1000,eloquent,raw,30,0.669,0.0,1.901,2,19.53,29.6,5.925,1.0
+veth_netem_1000,full,raw,30,0.995,0.0,2.851,2,19.53,38.66,2.948,1.0
+veth_netem_1000,tcp_cubic,raw,30,21.814,10.835,33.84,13,59.84,62.09,0.012,1.0
+veth_tbf_1000,eloquent,raw,30,0.299,0.029,0.659,4,27.96,28.67,5.884,1.0
+veth_tbf_1000,full,raw,30,0.067,0.0,0.201,1,14.86,33.17,2.924,1.0
+veth_tbf_1000,tcp_cubic,raw,30,24.583,13.161,36.98,16,69.15,55.11,0.014,1.0
+veth_tbf_50,eloquent,raw,30,0.0,0.0,0.0,0,9.5,24.82,5.958,1.0
+veth_tbf_50,full,raw,30,0.057,0.0,0.128,3,23.86,30.47,2.66,1.0
+veth_tbf_50,tcp_cubic,raw,30,26.634,14.959,39.53,16,69.15,54.39,0.013,1.0

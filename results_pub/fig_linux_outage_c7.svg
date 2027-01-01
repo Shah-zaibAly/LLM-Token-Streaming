@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="380" viewBox="0 0 640 380">
+<style>text{font-family:Inter,DejaVu Sans,Arial,sans-serif;fill:#1c1b18;}</style>
+<rect width="640" height="380" fill="#ffffff"/>
+<text x="320.0" y="24" text-anchor="middle" font-size="14" font-weight="bold">Real Linux Mid-Stream Blackhole Outages (C7, 0.2-5.0 s, Paced, n=10)</text>
+<line x1="68" y1="326" x2="610" y2="326" stroke="#333" stroke-width="1.2"/>
+<line x1="68" y1="42" x2="68" y2="326" stroke="#333" stroke-width="1.2"/>
+<line x1="88.8" y1="42" x2="88.8" y2="326" stroke="#eee"/>
+<text x="88.8" y="344" text-anchor="middle" font-size="11">0.2s</text>
+<line x1="172.2" y1="42" x2="172.2" y2="326" stroke="#eee"/>
+<text x="172.2" y="344" text-anchor="middle" font-size="11">1s</text>
+<line x1="276.5" y1="42" x2="276.5" y2="326" stroke="#eee"/>
+<text x="276.5" y="344" text-anchor="middle" font-size="11">2s</text>
+<line x1="380.7" y1="42" x2="380.7" y2="326" stroke="#eee"/>
+<text x="380.7" y="344" text-anchor="middle" font-size="11">3s</text>
+<line x1="484.9" y1="42" x2="484.9" y2="326" stroke="#eee"/>
+<text x="484.9" y="344" text-anchor="middle" font-size="11">4s</text>
+<line x1="589.2" y1="42" x2="589.2" y2="326" stroke="#eee"/>
+<text x="589.2" y="344" text-anchor="middle" font-size="11">5s</text>
+<line x1="68" y1="326.0" x2="610" y2="326.0" stroke="#eee"/>
+<text x="60" y="330.0" text-anchor="end" font-size="11">0%</text>
+<line x1="68" y1="265.1" x2="610" y2="265.1" stroke="#eee"/>
+<text x="60" y="269.1" text-anchor="end" font-size="11">15%</text>
+<line x1="68" y1="204.3" x2="610" y2="204.3" stroke="#eee"/>
+<text x="60" y="208.3" text-anchor="end" font-size="11">30%</text>
+<line x1="68" y1="143.4" x2="610" y2="143.4" stroke="#eee"/>
+<text x="60" y="147.4" text-anchor="end" font-size="11">45%</text>
+<line x1="68" y1="82.6" x2="610" y2="82.6" stroke="#eee"/>
+<text x="60" y="86.6" text-anchor="end" font-size="11">60%</text>
+<text x="339.0" y="368" text-anchor="middle" font-size="12">Outage Duration (seconds)</text>
+<text x="18" y="184.0" text-anchor="middle" font-size="12" transform="rotate(-90 18 184.0)">Mean Stall Ratio (%)</text>
+<polyline points="88.8,326.0 120.1,285.2 172.2,220.9 380.7,141.6 589.2,66.9" fill="none" stroke="#222222" stroke-width="2.4" stroke-dasharray="4,3"/>
+<circle cx="88.8" cy="326.0" r="3.5" fill="#222222"/>
+<circle cx="120.1" cy="285.2" r="3.5" fill="#222222"/>
+<circle cx="172.2" cy="220.9" r="3.5" fill="#222222"/>
+<circle cx="380.7" cy="141.6" r="3.5" fill="#222222"/>
+<circle cx="589.2" cy="66.9" r="3.5" fill="#222222"/>
+<line x1="88" y1="54" x2="113" y2="54" stroke="#222222" stroke-width="2.4" stroke-dasharray="4,3"/>
+<text x="118" y="58" font-size="11" fill="#222222" font-weight="bold">TCP CUBIC</text>
+<polyline points="88.8,326.0 120.1,282.4 172.2,225.7 380.7,141.1 589.2,66.4" fill="none" stroke="#2d6a4f" stroke-width="2.4" stroke-dasharray="6,3"/>
+<circle cx="88.8" cy="326.0" r="3.5" fill="#2d6a4f"/>
+<circle cx="120.1" cy="282.4" r="3.5" fill="#2d6a4f"/>
+<circle cx="172.2" cy="225.7" r="3.5" fill="#2d6a4f"/>
+<circle cx="380.7" cy="141.1" r="3.5" fill="#2d6a4f"/>
+<circle cx="589.2" cy="66.4" r="3.5" fill="#2d6a4f"/>
+<line x1="88" y1="72" x2="113" y2="72" stroke="#2d6a4f" stroke-width="2.4" stroke-dasharray="6,3"/>
+<text x="118" y="76" font-size="11" fill="#2d6a4f" font-weight="bold">TCP BBR</text>
+<polyline points="88.8,326.0 120.1,321.8 172.2,279.8 380.7,174.3 589.2,117.0" fill="none" stroke="#2a6f97" stroke-width="2.4" stroke-dasharray="2,2"/>
+<circle cx="88.8" cy="326.0" r="3.5" fill="#2a6f97"/>
+<circle cx="120.1" cy="321.8" r="3.5" fill="#2a6f97"/>
+<circle cx="172.2" cy="279.8" r="3.5" fill="#2a6f97"/>
+<circle cx="380.7" cy="174.3" r="3.5" fill="#2a6f97"/>
+<circle cx="589.2" cy="117.0" r="3.5" fill="#2a6f97"/>
+<line x1="88" y1="90" x2="113" y2="90" stroke="#2a6f97" stroke-width="2.4" stroke-dasharray="2,2"/>
+<text x="118" y="94" font-size="11" fill="#2a6f97" font-weight="bold">Dup 2x</text>
+<polyline points="88.8,326.0 120.1,322.5 172.2,280.3 380.7,174.6 589.2,116.9" fill="none" stroke="#b83227" stroke-width="2.4"/>
+<circle cx="88.8" cy="326.0" r="3.5" fill="#b83227"/>
+<circle cx="120.1" cy="322.5" r="3.5" fill="#b83227"/>
+<circle cx="172.2" cy="280.3" r="3.5" fill="#b83227"/>
+<circle cx="380.7" cy="174.6" r="3.5" fill="#b83227"/>
+<circle cx="589.2" cy="116.9" r="3.5" fill="#b83227"/>
+<line x1="88" y1="108" x2="113" y2="108" stroke="#b83227" stroke-width="2.4"/>
+<text x="118" y="112" font-size="11" fill="#b83227" font-weight="bold">b1_tuned (ours)</text>
+</svg>

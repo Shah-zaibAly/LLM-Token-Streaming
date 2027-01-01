@@ -6,6 +6,7 @@ future real-socket driver.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from typing import Dict, List, Optional, Set, Tuple
 
 from controller import BaseController, ControllerConfig, NetworkEstimator
@@ -246,7 +247,24 @@ class Sender:
                 del self.payloads[old_i]
         if progress:
             self.backoff = 1
+        if self.cfg.use_tfrc:
+            self._update_tfrc_rate()
         self._update_rto_deadline(now)
+
+    def _update_tfrc_rate(self) -> None:
+        """RFC 5348 TCP-Friendly Rate Control (TFRC) equation-based byte-rate limit."""
+        rtt = self.estimator.srtt_s if (self.estimator.srtt_s and self.estimator.srtt_s > 0.001) else 0.05
+        p = max(1e-4, min(0.5, float(self.estimator.p_est)))
+        pkt_sz = max(64.0, self.stats["wire_bytes"] / max(1, self.stats["packets"]))
+        t_rto = max(0.2, 4.0 * rtt)
+        denom = (
+            rtt * math.sqrt(2.0 * p / 3.0)
+            + t_rto * min(1.0, 3.0 * math.sqrt(3.0 * p / 8.0)) * p * (1.0 + 32.0 * p * p)
+        )
+        x_bps = (8.0 * pkt_sz / denom) if denom > 1e-9 else 1e6
+        hi_cap = float(self.cfg.rate_limit_bps) if (self.cfg.rate_limit_bps and self.cfg.rate_limit_bps > 0) else 500_000.0
+        lo_floor = float(self.cfg.tfrc_min_bps)
+        self.bucket.rate_bps = max(lo_floor, min(hi_cap, x_bps))
 
     def on_timeout(self, now: float) -> List[Tuple[float, DataPacket, int]]:
         """Handle RTO expiration (tail-loss recovery)."""

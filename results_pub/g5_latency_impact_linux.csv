@@ -1,0 +1,6 @@
+scenario,n_probes,rtt_mean_ms,rtt_p50_ms,rtt_p95_ms,rtt_p99_ms,queue_delay_p95_ms
+idle,300,50.37,50.5,52.8,53.2,2.8
+b1_tuned_x1,300,50.15,50.2,52.7,53.3,2.7
+b1_tuned_x5,300,50.11,50.1,52.9,53.4,2.9
+eloquent_x5,300,50.06,50.0,52.8,53.5,2.8
+tcp_cubic_bulk,300,512.28,536.0,896.0,964.0,846.0
