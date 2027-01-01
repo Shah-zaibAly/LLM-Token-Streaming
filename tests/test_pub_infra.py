@@ -199,6 +199,44 @@ class TestPublicationInfra(unittest.TestCase):
         res_eq = ST.mann_whitney_u(a, a)
         self.assertEqual(res_eq["p_value"], 1.0)
 
+    def test_field_f1_f2_harness_loopback_end_to_end(self):
+        field_script = ROOT / "experiments" / "run_field_f1_f2.py"
+        with tempfile.TemporaryDirectory() as td:
+            out_csv = Path(td) / "field_runs.csv"
+            srv = subprocess.Popen(
+                [
+                    sys.executable, str(field_script),
+                    "--role", "server", "--bind", "127.0.0.1",
+                    "--ctrl-port", "19910", "--data-port-min", "19911", "--data-port-max", "19925",
+                ],
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+            )
+            try:
+                time.sleep(0.35)
+                cp = subprocess.run(
+                    [
+                        sys.executable, str(field_script),
+                        "--role", "client", "--server-ip", "127.0.0.1",
+                        "--ctrl-port", "19910", "--network-tag", "loopback_test",
+                        "--protocols", "tcp_cubic,dup,b1_tuned_rg,b1_tfrc_split",
+                        "--trials", "1", "--speed", "8.0", "--out-csv", str(out_csv),
+                    ],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=45,
+                )
+                self.assertEqual(cp.returncode, 0, cp.stderr)
+                self.assertTrue(out_csv.exists())
+                import csv
+                rows = list(csv.DictReader(open(out_csv, newline="", encoding="utf-8")))
+                self.assertEqual(len(rows), 8)  # 4 protocols x (raw + paced)
+                for r in rows:
+                    self.assertAlmostEqual(float(r["delivered_fraction"]), 1.0, places=4)
+            finally:
+                srv.terminate()
+                try:
+                    srv.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    srv.kill()
+
 
 if __name__ == "__main__":
     unittest.main()

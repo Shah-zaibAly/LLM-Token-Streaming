@@ -44,6 +44,8 @@ def main() -> int:
     b2_raw = _load(PUB_DIR / "b2_ablation_linux_runs.csv")
     c5_rows = _load(PUB_DIR / "c5_mahimahi_linux_summary.csv")
     rg_rows = _load(PUB_DIR / "c6_reorder_guard_verify_summary.csv")
+    d3_rows = _load(PUB_DIR / "d3_live_traces_linux_summary.csv")
+    f12_rows = _load(PUB_DIR / "f1_f2_field_summary.csv")
     b9_rows = _load(ROOT / "results_sim" / "b9_bandit_vs_rules.csv")
 
     merged = {}
@@ -574,6 +576,60 @@ def main() -> int:
                 f"\\texttt{{{sc.replace('_', '\\_')}}} & \\texttt{{{r['protocol'].replace('_', '\\_')}}} & "
                 f"{float(r['stall_mean_pct']):.2f} [{float(r['stall_ci_lo_pct']):.2f}, {float(r['stall_ci_hi_pct']):.2f}] & "
                 f"{float(r['redundancy']):.2f}$\\times$ & {float(r['wire_bytes_per_token']):.1f} \\\\"
+            )
+        lines += ["\\bottomrule", "\\end{tabular}", "\\end{table}", ""]
+
+    # D3 Live-recorded slow/realistic-rate LLM traces (7.5-10 tok/s, real prefill TTFT)
+    if d3_rows:
+        lines += [
+            "\\begin{table}[t]",
+            "\\centering",
+            "\\small",
+            "\\caption{Experiment D3: Real-Linux evaluation on 6 live-recorded slow-model traces (mean 9.0\\,tok/s, 814--1705\\,ms real prefill TTFT, Conditions \\#7 and \\#10, paced, $n=6$).}",
+            "\\label{tab:linux-d3}",
+            "\\begin{tabular}{llccc}",
+            "\\toprule",
+            "Cond & Protocol & Stall \\% [95\\% CI] & Redund. & Wire (B/tok) \\\\",
+            "\\midrule",
+        ]
+        by_d3 = {(int(r["cond"]), r["display_mode"], r["protocol"]): r for r in d3_rows}
+        for idx_c, cid in enumerate((7, 10)):
+            if idx_c > 0:
+                lines.append("\\midrule")
+            for pr in ("tcp_cubic", "tcp_bbr", "retx_only", "dup", "b1_tuned_rg", "b1_tfrc_split"):
+                r = by_d3.get((cid, "paced", pr))
+                if not r:
+                    continue
+                lines.append(
+                    f"\\#{cid} & \\texttt{{{pr.replace('_', '\\_')}}} & "
+                    f"{float(r['stall_mean_pct']):.2f} [{float(r['stall_ci_lo_pct']):.2f}, {float(r['stall_ci_hi_pct']):.2f}] & "
+                    f"{float(r['red_mean']):.2f}$\\times$ & {float(r['wire_bpt_mean']):.1f} \\\\"
+                )
+        lines += ["\\bottomrule", "\\end{tabular}", "\\end{table}", ""]
+
+    # F1/F2 Real-world WAN field measurements (populated automatically once Oracle Cloud / LAN runs exist)
+    if f12_rows:
+        lines += [
+            "\\begin{table}[t]",
+            "\\centering",
+            "\\small",
+            "\\caption{Experiments F1 \\& F2: Real-world WAN wireless field evaluation (paced mode, randomized interleaved trials).}",
+            "\\label{tab:field-f1-f2}",
+            "\\begin{tabular}{llccc}",
+            "\\toprule",
+            "Network & Protocol & Stall \\% [95\\% CI] & Redund. & Wire (B/tok) \\\\",
+            "\\midrule",
+        ]
+        last_tag = None
+        for r in [x for x in f12_rows if x["display_mode"] == "paced"]:
+            tag = r["network_tag"]
+            if last_tag is not None and tag != last_tag:
+                lines.append("\\midrule")
+            last_tag = tag
+            lines.append(
+                f"\\texttt{{{tag.replace('_', '\\_')}}} & \\texttt{{{r['protocol'].replace('_', '\\_')}}} & "
+                f"{float(r['stall_mean_pct']):.2f} [{float(r['stall_ci_lo_pct']):.2f}, {float(r['stall_ci_hi_pct']):.2f}] & "
+                f"{float(r['red_mean']):.2f}$\\times$ & {float(r['wire_bpt_mean']):.1f} \\\\"
             )
         lines += ["\\bottomrule", "\\end{tabular}", "\\end{table}", ""]
 

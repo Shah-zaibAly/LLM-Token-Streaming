@@ -626,6 +626,32 @@ Scenario & Protocol & Stall \% [95\% CI] & Redund. & Wire (B/tok) \\
 \begin{table}[t]
 \centering
 \small
+\caption{Experiment D3: Real-Linux evaluation on 6 live-recorded slow-model traces (mean 9.0\,tok/s, 814--1705\,ms real prefill TTFT, Conditions \#7 and \#10, paced, $n=6$).}
+\label{tab:linux-d3}
+\begin{tabular}{llccc}
+\toprule
+Cond & Protocol & Stall \% [95\% CI] & Redund. & Wire (B/tok) \\
+\midrule
+\#7 & \texttt{tcp\_cubic} & 27.81 [12.14, 43.49] & 0.04$\times$ & 85.6 \\
+\#7 & \texttt{tcp\_bbr} & 55.36 [16.67, 88.69] & 0.04$\times$ & 85.8 \\
+\#7 & \texttt{retx\_only} & 0.01 [0.00, 0.04] & 0.46$\times$ & 71.3 \\
+\#7 & \texttt{dup} & 0.13 [0.00, 0.36] & 1.44$\times$ & 125.5 \\
+\#7 & \texttt{b1\_tuned\_rg} & 0.02 [0.00, 0.05] & 0.21$\times$ & 59.3 \\
+\#7 & \texttt{b1\_tfrc\_split} & 0.11 [0.00, 0.32] & 0.15$\times$ & 57.1 \\
+\midrule
+\#10 & \texttt{tcp\_cubic} & 28.55 [7.81, 53.01] & 0.04$\times$ & 85.6 \\
+\#10 & \texttt{tcp\_bbr} & 19.98 [1.47, 41.95] & 0.03$\times$ & 85.5 \\
+\#10 & \texttt{retx\_only} & 1.54 [0.37, 2.74] & 0.19$\times$ & 57.9 \\
+\#10 & \texttt{dup} & 0.35 [0.00, 0.99] & 1.37$\times$ & 122.2 \\
+\#10 & \texttt{b1\_tuned\_rg} & 0.16 [0.00, 0.47] & 0.47$\times$ & 56.7 \\
+\#10 & \texttt{b1\_tfrc\_split} & 0.99 [0.16, 2.08] & 0.20$\times$ & 55.9 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering
+\small
 \caption{Experiment B9: Contextual bandit (\texttt{b9\_bandit}, trained on disjoint seeds 1000--1019) vs.\ rule-based \texttt{b1\_tuned} and \texttt{dup} (held-out seeds 0--29, paced).}
 \label{tab:sim-b9}
 \begin{tabular}{llccc}

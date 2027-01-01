@@ -253,8 +253,8 @@
     </div>
   </div>
 
-  <h3>4.2 Realistic Rates, Causal Pacing, &amp; Rule Ablation</h3>
-  <p>At realistic frontier-LLM rates of 20/35/50&nbsp;tok/s on Linux #10 (<code>D1/D2</code>, 3,240 runs), <code>b1_tuned</code> holds 0.24%/0.04%/0.11% stall under strictly causal online pacing vs. 4.52&ndash;5.98% (BBR) and 8.46&ndash;13.17% (CUBIC), with zero statistical stall penalty vs. oracle known-rate pacing (<em>p</em><sub>Holm</sub>&ge;0.378 everywhere).</p>
+  <h3>4.2 Realistic Rates, Live Slow-Model Traces (D1&ndash;D3), &amp; Rule Ablation</h3>
+  <p>At realistic frontier-LLM rates of 20/35/50&nbsp;tok/s on Linux #10 (<code>D1/D2</code>, 3,240 runs), <code>b1_tuned</code> holds 0.24%/0.04%/0.11% stall under strictly causal online pacing vs. 4.52&ndash;5.98% (BBR) and 8.46&ndash;13.17% (CUBIC), with zero statistical stall penalty vs. oracle known-rate pacing (<em>p</em><sub>Holm</sub>&ge;0.378 everywhere). On 6 live-recorded slow-model CPU Ollama traces (<code>D3</code>, unmodified 7.5&ndash;10.0&nbsp;tok/s, 814&ndash;1,705&nbsp;ms real prefill TTFT), thin-stream TCP collapses on #7 and #10 (27.8&ndash;55.4% CUBIC/BBR on #7; 20.0&ndash;28.6% on #10) and reactive <code>retx_only</code> degrades to 1.54% on #10 due to scarce in-flight packets, whereas <code>b1_tuned_rg</code> holds <strong>0.02% (#7, 0.21&times;)</strong> and <strong>0.16% (#10, 0.47&times;, 56.7&nbsp;B/tok)</strong>&mdash;10&times; lower stall than <code>retx_only</code> and 2.2&times; lower than <code>dup</code> (0.35% at 122.3&nbsp;B/tok).</p>
   <p>Table&nbsp;2 shows our real-Linux rule-by-rule ablation (<code>B2</code>, <em>n</em>=20): removing holes-first packing explodes #10 stall <strong>15&times;</strong> (0.23%&rarr;3.55%, 16/20 stalled), while removing buffer scaling quadruples #7 redundancy (0.27&times;&rarr;1.07&times;) and nearly doubles #10 redundancy (1.06&times;&rarr;1.98&times;).</p>
 
   <div class="tcap">Table 2: Real-Linux Rule Ablation (Exp. B2, Paced, n=20).</div>
