@@ -167,6 +167,66 @@ def wilcoxon_signed_rank(
     }
 
 
+def mann_whitney_u(
+    x: Sequence[float],
+    y: Sequence[float],
+    tol: float = 1e-12,
+) -> Dict[str, float]:
+    """Two-sided unpaired Mann-Whitney U test (tie- and continuity-corrected normal approx).
+
+    Appropriate for independent real-Linux kernel runs where each trial draws independent
+    kernel tc netem PRNG drops. Returns u_x, u_y, stat, p_value, mean_diff, median_diff.
+    """
+    xs = [float(v) for v in x if math.isfinite(float(v))]
+    ys = [float(v) for v in y if math.isfinite(float(v))]
+    nx, ny = len(xs), len(ys)
+    if nx == 0 or ny == 0:
+        return {"n_x": float(nx), "n_y": float(ny), "u_x": 0.0, "u_y": 0.0, "stat": 0.0, "p_value": 1.0, "mean_diff": 0.0, "median_diff": 0.0}
+    mean_diff = (sum(xs) / nx) - (sum(ys) / ny)
+    sxs, sys_ = sorted(xs), sorted(ys)
+    med_diff = sxs[nx // 2] - sys_[ny // 2]
+
+    combined = sorted([(v, 0) for v in xs] + [(v, 1) for v in ys], key=lambda t: t[0])
+    n_tot = nx + ny
+    r_x = 0.0
+    tie_sizes: List[int] = []
+    i = 0
+    while i < n_tot:
+        j = i + 1
+        while j < n_tot and abs(combined[j][0] - combined[i][0]) <= tol:
+            j += 1
+        t_sz = j - i
+        if t_sz > 1:
+            tie_sizes.append(t_sz)
+        avg_r = 0.5 * ((i + 1) + j)
+        for k in range(i, j):
+            if combined[k][1] == 0:
+                r_x += avg_r
+        i = j
+
+    u_x = r_x - nx * (nx + 1) / 2.0
+    u_y = nx * ny - u_x
+    u_stat = min(u_x, u_y)
+    mu_u = nx * ny / 2.0
+    tie_term = sum(t * t * t - t for t in tie_sizes) / (n_tot * (n_tot - 1)) if n_tot > 1 else 0.0
+    var_u = (nx * ny / 12.0) * ((n_tot + 1) - tie_term)
+    if var_u <= 1e-15:
+        p_val = 1.0
+    else:
+        z = max(0.0, (abs(u_stat - mu_u) - 0.5) / math.sqrt(var_u))
+        p_val = math.erfc(z / math.sqrt(2.0))
+    return {
+        "n_x": float(nx),
+        "n_y": float(ny),
+        "u_x": u_x,
+        "u_y": u_y,
+        "stat": u_stat,
+        "p_value": min(1.0, max(0.0, p_val)),
+        "mean_diff": mean_diff,
+        "median_diff": med_diff,
+    }
+
+
 def holm_bonferroni(p_values: Sequence[float]) -> List[float]:
     """Holm-Bonferroni step-down adjusted p-values (preserving input order)."""
     k = len(p_values)

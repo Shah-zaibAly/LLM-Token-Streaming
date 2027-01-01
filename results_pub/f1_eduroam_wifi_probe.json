@@ -1,0 +1,65 @@
+{
+  "timestamp_utc": "2027-01-01T07:06:30Z",
+  "wifi": {
+    "interface": "wlo1",
+    "ssid": "eduroam_2G",
+    "freq_mhz": "2472.0",
+    "signal_dbm": "-42",
+    "tx_bitrate": "206.5 MBit/s HE-MCS 8 HE-NSS 2 HE-GI 0 HE-DCM 0",
+    "rx_bitrate": "258.0 MBit/s HE-MCS 10 HE-NSS 2 HE-GI 0 HE-DCM 0"
+  },
+  "gateway": "10.202.32.1",
+  "probes": [
+    {
+      "target": "wifi_gateway",
+      "host": "10.202.32.1",
+      "sent": 200,
+      "received": 200,
+      "lost": 0,
+      "loss_pct": 0.0,
+      "mean_burst": 0.0,
+      "max_burst": 0,
+      "rtt_min_ms": 1.83,
+      "rtt_med_ms": 4.31,
+      "rtt_p95_ms": 24.0,
+      "rtt_p99_ms": 76.2,
+      "rtt_max_ms": 108.0,
+      "mean_jitter_ms": 9.5,
+      "p95_jitter_ms": 50.35
+    },
+    {
+      "target": "cloudflare_1.1.1.1",
+      "host": "1.1.1.1",
+      "sent": 200,
+      "received": 200,
+      "lost": 0,
+      "loss_pct": 0.0,
+      "mean_burst": 0.0,
+      "max_burst": 0,
+      "rtt_min_ms": 21.3,
+      "rtt_med_ms": 38.6,
+      "rtt_p95_ms": 56.1,
+      "rtt_p99_ms": 104.0,
+      "rtt_max_ms": 135.0,
+      "mean_jitter_ms": 20.8,
+      "p95_jitter_ms": 37.1
+    },
+    {
+      "target": "google_8.8.8.8",
+      "host": "8.8.8.8",
+      "sent": 200,
+      "received": 200,
+      "lost": 0,
+      "loss_pct": 0.0,
+      "mean_burst": 0.0,
+      "max_burst": 0,
+      "rtt_min_ms": 39.5,
+      "rtt_med_ms": 52.6,
+      "rtt_p95_ms": 62.5,
+      "rtt_p99_ms": 103.0,
+      "rtt_max_ms": 108.0,
+      "mean_jitter_ms": 9.91,
+      "p95_jitter_ms": 24.5
+    }
+  ]
+}

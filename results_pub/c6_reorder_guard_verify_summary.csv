@@ -1,0 +1,13 @@
+scenario,protocol,n,stall_mean_pct,stall_ci_lo_pct,stall_ci_hi_pct,redundancy,wire_bytes_per_token,delivered_fraction
+cond10_rtt200,b1_tfrc_split,15,0.1037,0.0000,0.3112,0.2211,55.61,1.0000
+cond10_rtt200,b1_tuned,15,0.0227,0.0000,0.0682,1.2844,62.98,1.0000
+cond10_rtt200,b1_tuned_rg,15,0.0000,0.0000,0.0000,1.2091,62.48,1.0000
+cond7_burst8,b1_tfrc_split,15,0.0000,0.0000,0.0000,0.1691,57.72,1.0000
+cond7_burst8,b1_tuned,15,0.0000,0.0000,0.0000,0.4922,62.25,1.0000
+cond7_burst8,b1_tuned_rg,15,0.0000,0.0000,0.0000,0.2940,58.70,1.0000
+jitter_20ms,b1_tfrc_split,15,0.0000,0.0000,0.0000,0.1107,53.07,1.0000
+jitter_20ms,b1_tuned,15,0.0000,0.0000,0.0000,0.4331,55.61,1.0000
+jitter_20ms,b1_tuned_rg,15,0.0000,0.0000,0.0000,0.2933,54.54,1.0000
+jitter_50ms,b1_tfrc_split,15,0.0000,0.0000,0.0000,0.3902,55.52,1.0000
+jitter_50ms,b1_tuned,15,0.0000,0.0000,0.0000,0.8329,58.96,1.0000
+jitter_50ms,b1_tuned_rg,15,0.0000,0.0000,0.0000,0.5167,56.45,1.0000

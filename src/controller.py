@@ -56,6 +56,10 @@ class ControllerConfig:
     # G2: RFC 5348 TFRC dynamic rate control (replaces fixed rate_limit_bps when True)
     use_tfrc: bool = False
     tfrc_min_bps: float = 24_000.0
+    tfrc_proactive_only: bool = False
+    # C6: RACK-style reorder window (packets) before declaring a sequence gap lost
+    reorder_threshold: int = 0
+    hole_reorder_thresh: int = 1
 
     def to_json(self, path) -> None:
         p = Path(path)
@@ -78,6 +82,7 @@ class NetworkEstimator:
         self.cfg = cfg or ControllerConfig()
         self._window: Deque[int] = deque(maxlen=self.cfg.loss_window)
         self._last_seq: int = -1
+        self._seen_seqs: set[int] = set()
         self._cur_run: int = 0
         # Smoothed estimates used by the controller
         self.p_est: float = 0.0
@@ -138,18 +143,25 @@ class NetworkEstimator:
                 self.rttvar_s = 0.75 * self.rttvar_s + 0.25 * abs(self.srtt_s - sample)
                 self.srtt_s = (1.0 - g) * self.srtt_s + g * sample
 
-        if fb.highest_seq != 0xFFFFFFFF and fb.highest_seq > self._last_seq:
-            start = self._last_seq + 1
+        if fb.highest_seq != 0xFFFFFFFF:
             hi = fb.highest_seq
-            for s in range(start, hi + 1):
-                d = hi - s
-                if d < 64:
-                    received = bool((fb.seq_recv_mask >> d) & 1)
-                    self.observe_packet(lost=not received)
-                else:
-                    # Feedback lagged by >64 packets; conservatively count as lost.
-                    self.observe_packet(lost=True)
-            self._last_seq = hi
+            for d in range(64):
+                if (fb.seq_recv_mask >> d) & 1:
+                    s_rx = hi - d
+                    if s_rx >= 0:
+                        self._seen_seqs.add(s_rx)
+            commit_hi = hi - max(0, int(self.cfg.reorder_threshold))
+            if commit_hi > self._last_seq:
+                start = self._last_seq + 1
+                for s in range(start, commit_hi + 1):
+                    if s in self._seen_seqs:
+                        self._seen_seqs.discard(s)
+                        self.observe_packet(lost=False)
+                    else:
+                        self.observe_packet(lost=True)
+                self._last_seq = commit_hi
+                if len(self._seen_seqs) > 128:
+                    self._seen_seqs = {x for x in self._seen_seqs if x > self._last_seq}
 
     @property
     def effective_burst(self) -> float:

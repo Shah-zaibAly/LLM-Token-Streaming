@@ -1,0 +1,526 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<title>Buffer-Aware Adaptive Redundancy for Interactive LLM Token Streaming</title>
+<style>
+  @page { size: letter; margin: 0.6in 0.58in; }
+  * { box-sizing: border-box; }
+  body {
+    font-family: "Liberation Serif", "Times New Roman", Georgia, serif;
+    font-size: 9.2pt;
+    line-height: 1.32;
+    color: #111;
+    margin: 0;
+  }
+  header { text-align: center; margin-bottom: 12pt; }
+  h1 { font-size: 16pt; margin: 0 0 5pt 0; line-height: 1.18; }
+  .authors { font-size: 10pt; margin: 0 0 2pt 0; }
+  .repo { font-size: 8.5pt; color: #444; font-family: monospace; }
+  .cols { column-count: 2; column-gap: 0.24in; }
+  .abstract {
+    background: #f8f7f4;
+    border-left: 2.5pt solid #b83227;
+    padding: 7pt 9pt;
+    margin-bottom: 10pt;
+    font-size: 8.8pt;
+  }
+  h2 {
+    font-size: 10.5pt;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    border-bottom: 0.7pt solid #bbb;
+    padding-bottom: 2pt;
+    margin: 10pt 0 5pt 0;
+    break-after: avoid;
+  }
+  h3 { font-size: 9.5pt; margin: 7pt 0 3pt 0; break-after: avoid; }
+  p { margin: 0 0 5.5pt 0; text-align: justify; }
+  ul, ol { margin: 0 0 5.5pt 0; padding-left: 14pt; }
+  li { margin-bottom: 2.5pt; }
+  code { font-family: "DejaVu Sans Mono", monospace; font-size: 8.1pt; }
+  .span-all { column-span: all; margin: 8pt 0; break-inside: avoid; }
+  .fig { margin: 7pt 0; break-inside: avoid; text-align: center; }
+  .fig-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10pt; align-items: start; }
+  .cap { font-size: 8.2pt; color: #222; text-align: left; margin-top: 3pt; line-height: 1.25; }
+  table { width: 100%; border-collapse: collapse; font-size: 7.7pt; margin: 4pt 0 6pt 0; break-inside: avoid; }
+  th, td { border-bottom: 0.5pt solid #d4d4d4; padding: 2.2pt 3.5pt; text-align: left; }
+  th { border-top: 1.1pt solid #111; border-bottom: 0.9pt solid #111; font-weight: bold; background: #faf9f7; }
+  tr:last-child td { border-bottom: 1.1pt solid #111; }
+  tr.hl { background: #fdf3f2; font-weight: 600; }
+  .tcap { font-size: 8.1pt; font-weight: bold; margin: 6pt 0 2pt 0; break-after: avoid; }
+  .refs { font-size: 8.0pt; }
+  .refs li { margin-bottom: 2pt; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Buffer-Aware Adaptive Redundancy for Interactive LLM Token Streaming</h1>
+  <div class="authors">Muhammad Musa Bin Mansha &nbsp;&nbsp;&middot;&nbsp;&nbsp; Shahzaib Ali</div>
+  <div class="repo">https://github.com/Shah-zaibAly/LLM-Token-Streaming</div>
+</header>
+
+<div class="cols">
+  <div class="abstract">
+    <strong>Abstract&mdash;</strong>Interactive large language model (LLM) applications stream responses token by token over TCP via Server-Sent Events (SSE), where bursty loss triggers head-of-line blocking and multi-second exponential retransmission timeouts (RTOs). Prior UDP token streaming (<em>Eloquent</em>) masks drops by piggybacking up to 10 unacknowledged tokens on every packet, incurring heavy always-on redundancy (5.5&ndash;8.9&times;) even on clean paths. We present <code>b1_tuned</code>, an RTT-normalized buffer-aware adaptive redundancy controller with holes-first packing, a strictly causal online playout pacer, a RACK-style reorder guard (<code>b1_tuned_rg</code>), and split-budget RFC&nbsp;5348 TFRC (<code>b1_tfrc_split</code>). Across <strong>18,000+ real Linux kernel <code>veth</code> namespace trials</strong> (all 11 conditions, real <code>aioquic</code> QUIC CUBIC/BBR, tuned Linux TCP, fixed-<em>k</em> Pareto sweeps, RTT/burst/queue/jitter/outage sweeps, live Mahimahi LTE driving traces, 1&ndash;20 stream fairness, 1,000-stream server concurrency, OpenSSL AEAD crypto, and live campus <code>eduroam</code> Wi-Fi jitter probes) plus 32 simulator studies, we isolate exactly what pacing vs. adaptive redundancy contributes. While shared pacing alone enables retransmission-only UDP and QUIC to match near-zero stalls on mild/moderate loss, <code>b1_tuned</code> strictly dominates the real-Linux fixed-<em>k</em> Pareto frontier on high-RTT bursty links (0.26% stall at 1.21&times; / 62.1&nbsp;B/tok vs. best fixed <em>k</em>=7 at 0.49% / 6.92&times;), significantly reduces stalls vs. TCP CUBIC (0.03% vs. 26.65% on #7, Mann&ndash;Whitney <em>p</em><sub>Holm</sub>=0.001) and raw TCP BBR (<em>p</em><sub>Holm</sub>=0.047 across #6/#7/#10), halves wire bytes relative to blind 2&times; duplication (58&ndash;67 vs. 119&ndash;121&nbsp;B/tok, <em>p</em><sub>Holm</sub>=1.2&times;10<sup>&minus;10</sup>), achieves 0.00% paced stall across three real cellular LTE driving traces using 35% fewer wire bytes than TCP, adds &lt;0.1&nbsp;ms p95 queueing delay, and scales to 1,000 concurrent streams at 1.69&nbsp;ms CPU/stream.
+  </div>
+
+  <h2>1. Introduction</h2>
+  <p>Interactive LLM chat and coding assistants stream responses token by token over HTTPS/TCP using Server-Sent Events (SSE). Tiny 4&ndash;9 byte tokens over wireless networks interact poorly with TCP's ordered byte stream: a single dropped segment stalls all later tokens until retransmission completes, and bursty loss frequently triggers congestion-window collapse and multi-second exponential RTOs.</p>
+  <p>Prior work addresses complementary halves of this problem. <em>Eloquent</em> [1] streams tokens over UDP and piggybacks up to 10 unacknowledged tokens onto every outgoing packet, eliminating short-burst stalls at the expense of 5.5&ndash;8.9&times; always-on redundancy even on lossless paths. <em>Andes</em> [2] defines token-streaming QoE and smooths server scheduling jitter via a client-side playout buffer, assuming a reliable network.</p>
+  <p>We ask a rigorous, unbiased systems question: <em>once every protocol&mdash;including TCP, QUIC, and retransmission-only UDP&mdash;receives the exact same client playout pacer, where does buffer-aware adaptive redundancy actually win, where does it tie, and where do baselines beat it?</em></p>
+  <p><strong>Key Contributions:</strong> (1) <strong>RTT-normalized buffer-aware controller (<code>b1_tuned</code>)</strong> with holes-first cooldown packing, strictly causal online pacing, RACK-style reorder guarding (<code>b1_tuned_rg</code>), and split-budget RFC&nbsp;5348 TFRC (<code>b1_tfrc_split</code>); (2) <strong>18,000+ real Linux kernel <code>veth</code>+<code>tbf</code> trials</strong> across 23 experimental suites including QUIC, tuned TCP, fixed-<em>k</em> Pareto sweeps, Mahimahi LTE driving traces, multi-stream fairness, and live <code>eduroam</code> Wi-Fi probes; (3) <strong>Honest decomposition</strong> showing that pacing solves ~80% of moderate-loss stalls (making <code>retx_only</code> and QUIC strong on mild loss), while adaptive holes-first redundancy is essential for severe bursts, 200&ndash;400&nbsp;ms RTTs, congestive queue drops, and unpaced low-latency streaming.</p>
+
+  <h2>2. Protocol &amp; Controller Design</h2>
+  <p>All protocol logic lives in shared, clock-injected Python modules executed identically by our discrete-event simulator (<code>src/sim.py</code>) and separate-process Linux endpoints (<code>src/endpoint_cli.py</code>). Each <code>DATA</code> packet uses a 16-byte header plus 3-byte per-token framing; piggybacking an extra English token costs ~7.5&nbsp;B instead of a 44&nbsp;B IP+UDP+header duplicate. Receivers send 43-byte <code>FEEDBACK</code> packets every 30&nbsp;ms and on gaps, carrying cumulative ACK, highest token seen, playout <code>buffer_ms</code>, 64-bit token SACK and packet-sequence masks, and a <code>NO_ECHO</code> sentinel on heartbeats so idle intervals never poison RFC&nbsp;6298 <code>SRTT</code>.</p>
+  <ol>
+    <li><strong>Clean-link silence:</strong> If smoothed forward loss <em>p</em> &lt; 0.005, proactive redundancy <em>k</em> = 0.</li>
+    <li><strong>Burst &amp; RTT-normalized runway scaling:</strong> Otherwise base <em>k</em> scales with mean burst length <em>b</em> and adapts to receiver buffer runway relative to <code>SRTT</code> (<code>rtt_safe_mult=2.5</code>, <code>rtt_high_ms=100&nbsp;ms</code>, <code>k_max=4</code> frozen on disjoint seeds <code>1000..2019</code>).</li>
+    <li><strong>Holes-first packing with cooldown:</strong> Confirmed sequence holes are packed earliest-first with a 2&ndash;5 packet per-hole cooldown before filling remaining slots with recent unacknowledged tokens.</li>
+    <li><strong>Strictly causal online pacer:</strong> <code>pace_timeline_online</code> estimates arrival rate causally via EWMA over contiguous arrivals, releasing tokens at 0.8&times; rate after a 50&nbsp;ms prebuffer.</li>
+    <li><strong>Reorder guard (<code>b1_tuned_rg</code>) &amp; Split-Budget TFRC (<code>b1_tfrc_split</code>):</strong> To address jitter sensitivity and severe-saturation fairness found in initial testing, <code>b1_tuned_rg</code> adds a 6-packet estimator reorder window and 4-packet hole confirmation threshold (RFC&nbsp;6675 style), while <code>b1_tfrc_split</code> applies RFC&nbsp;5348 TFRC strictly to proactive redundancy bytes while protecting base tokens and confirmed holes.</li>
+  </ol>
+
+  <h2>3. Experimental Methodology</h2>
+  <p>Real-kernel runs execute on Ubuntu Linux across isolated <code>ip netns</code> <code>veth</code> pairs (TSO/GSO/GRO off, ARP pre-warmed, OS ephemeral ports, root <code>tbf</code> burst 15,400&nbsp;B + child <code>netem</code>). Experiment A4 proved loopback <code>lo</code> + <code>netem rate</code> inflated raw #11 stalls from 0.07% to 2.57%; all primary tests use isolated <code>veth</code>+<code>tbf</code>. Primary cells use <em>n</em>=30 held-out runs, 95% percentile bootstrap CIs (10,000 resamples), exact Clopper&ndash;Pearson 95% upper bounds (UB<sub>95</sub>=9.5% at 0/30), and unpaired Mann&ndash;Whitney U tests with Holm&ndash;Bonferroni correction across the four lossy Tier-1 conditions (#6, #7, #10, #11). Stalls count only network-induced display gaps exceeding max(<code>gen_gap</code>, 200&nbsp;ms)+10&nbsp;ms.</p>
+
+  <div class="span-all">
+    <div class="tcap">Table 1: Real Linux Kernel Evaluation on Lossy Conditions (#6 GE 5% b=4, #7 GE 5% b=8, #10 200&nbsp;ms RTT, #11 1&nbsp;Mbps; Paced Mode, n=30/cell, 100% Delivery).</div>
+    <table>
+      <thead><tr><th>Cond</th><th>Protocol</th><th>Stall % [95% CI]</th><th>Stalled (UB<sub>95</sub>)</th><th>TTFT (ms)</th><th>Redund.</th><th>Wire (B/tok)</th></tr></thead>
+      <tbody><tr><td>#6</td><td><code>tcp_cubic</code></td><td>8.58 [2.05, 17.17]</td><td>6/30 (35.7%)</td><td>116</td><td>0.01&times;</td><td>84.7</td></tr><tr><td>#6</td><td><code>tcp_bbr</code></td><td>4.35 [0.25, 11.04]</td><td>4/30 (28.0%)</td><td>112</td><td>0.01&times;</td><td>84.7</td></tr><tr><td>#6</td><td><code>quic_cubic</code></td><td>0.24 [0.00, 0.73]</td><td>1/30 (14.9%)</td><td>155</td><td>0.00&times;</td><td>80.0</td></tr><tr><td>#6</td><td><code>quic_bbr</code></td><td>0.15 [0.00, 0.45]</td><td>1/30 (14.9%)</td><td>147</td><td>0.00&times;</td><td>80.0</td></tr><tr><td>#6</td><td><code>retx_only</code></td><td>0.01 [0.00, 0.04]</td><td>1/30 (14.9%)</td><td>114</td><td>0.24&times;</td><td>61.6</td></tr><tr><td>#6</td><td><code>dup</code></td><td>0.00 [0.00, 0.00]</td><td>0/30 (9.5%)</td><td>114</td><td>1.32&times;</td><td>119.9</td></tr><tr><td>#6</td><td><code>eloquent</code></td><td>0.00 [0.00, 0.00]</td><td>0/30 (9.5%)</td><td>113</td><td>5.81&times;</td><td>98.9</td></tr><tr class="hl"><td>#6</td><td><code>b1_tuned</code></td><td>0.00 [0.00, 0.00]</td><td>0/30 (9.5%)</td><td>116</td><td>0.37&times;</td><td>59.0</td></tr><tr><td>#7</td><td><code>tcp_cubic</code></td><td>26.65 [14.33, 39.74]</td><td>14/30 (63.0%)</td><td>&mdash;</td><td>0.01&times;</td><td>82.3</td></tr><tr><td>#7</td><td><code>tcp_bbr</code></td><td>13.89 [4.93, 24.18]</td><td>8/30 (43.0%)</td><td>112</td><td>0.01&times;</td><td>84.4</td></tr><tr><td>#7</td><td><code>quic_cubic</code></td><td>0.00 [0.00, 0.00]</td><td>0/30 (9.5%)</td><td>285</td><td>0.00&times;</td><td>80.0</td></tr><tr><td>#7</td><td><code>quic_bbr</code></td><td>0.00 [0.00, 0.00]</td><td>0/30 (9.5%)</td><td>161</td><td>0.00&times;</td><td>80.0</td></tr><tr><td>#7</td><td><code>retx_only</code></td><td>3.33 [0.00, 10.00]</td><td>1/30 (14.9%)</td><td>&mdash;</td><td>0.99&times;</td><td>99.2</td></tr><tr><td>#7</td><td><code>dup</code></td><td>0.00 [0.00, 0.00]</td><td>0/30 (9.5%)</td><td>114</td><td>1.32&times;</td><td>119.4</td></tr><tr><td>#7</td><td><code>eloquent</code></td><td>0.24 [0.00, 0.71]</td><td>2/30 (19.5%)</td><td>122</td><td>5.93&times;</td><td>100.2</td></tr><tr class="hl"><td>#7</td><td><code>b1_tuned</code></td><td>0.03 [0.00, 0.09]</td><td>2/30 (19.5%)</td><td>114</td><td>0.42&times;</td><td>58.1</td></tr><tr><td>#10</td><td><code>tcp_cubic</code></td><td>5.22 [0.05, 12.86]</td><td>4/30 (28.0%)</td><td>628</td><td>0.01&times;</td><td>84.5</td></tr><tr><td>#10</td><td><code>tcp_bbr</code></td><td>3.77 [0.00, 10.88]</td><td>2/30 (19.5%)</td><td>&mdash;</td><td>0.01&times;</td><td>83.6</td></tr><tr><td>#10</td><td><code>quic_cubic</code></td><td>1.50 [0.03, 4.15]</td><td>4/30 (28.0%)</td><td>747</td><td>0.00&times;</td><td>80.0</td></tr><tr><td>#10</td><td><code>quic_bbr</code></td><td>1.74 [0.02, 4.58]</td><td>4/30 (28.0%)</td><td>399</td><td>0.00&times;</td><td>80.0</td></tr><tr><td>#10</td><td><code>retx_only</code></td><td>0.13 [0.00, 0.39]</td><td>2/30 (19.5%)</td><td>195</td><td>0.07&times;</td><td>53.5</td></tr><tr><td>#10</td><td><code>dup</code></td><td>0.65 [0.31, 1.05]</td><td>12/30 (56.6%)</td><td>194</td><td>1.33&times;</td><td>120.8</td></tr><tr><td>#10</td><td><code>eloquent</code></td><td>0.00 [0.00, 0.00]</td><td>0/30 (9.5%)</td><td>192</td><td>8.89&times;</td><td>125.2</td></tr><tr class="hl"><td>#10</td><td><code>b1_tuned</code></td><td>0.26 [0.00, 0.62]</td><td>3/30 (23.9%)</td><td>192</td><td>1.21&times;</td><td>62.1</td></tr><tr><td>#11</td><td><code>tcp_cubic</code></td><td>8.28 [2.35, 16.14]</td><td>7/30 (39.4%)</td><td>389</td><td>0.01&times;</td><td>84.6</td></tr><tr><td>#11</td><td><code>tcp_bbr</code></td><td>8.89 [1.41, 18.48]</td><td>4/30 (28.0%)</td><td>&mdash;</td><td>0.01&times;</td><td>83.5</td></tr><tr><td>#11</td><td><code>quic_cubic</code></td><td>0.00 [0.00, 0.00]</td><td>0/30 (9.5%)</td><td>170</td><td>0.00&times;</td><td>80.0</td></tr><tr><td>#11</td><td><code>quic_bbr</code></td><td>0.00 [0.00, 0.00]</td><td>0/30 (9.5%)</td><td>190</td><td>0.00&times;</td><td>80.0</td></tr><tr><td>#11</td><td><code>retx_only</code></td><td>0.00 [0.00, 0.00]</td><td>0/30 (9.5%)</td><td>127</td><td>0.27&times;</td><td>63.1</td></tr><tr><td>#11</td><td><code>dup</code></td><td>0.82 [0.00, 2.47]</td><td>1/30 (14.9%)</td><td>116</td><td>1.31&times;</td><td>119.5</td></tr><tr><td>#11</td><td><code>eloquent</code></td><td>0.00 [0.00, 0.00]</td><td>0/30 (9.5%)</td><td>111</td><td>5.84&times;</td><td>101.5</td></tr><tr class="hl"><td>#11</td><td><code>b1_tuned</code></td><td>0.28 [0.00, 0.84]</td><td>1/30 (14.9%)</td><td>117</td><td>0.36&times;</td><td>59.2</td></tr></tbody>
+    </table>
+  </div>
+
+  <h2>4. Real-Linux Kernel Evaluation</h2>
+  <h3>4.1 Core Transport Comparison &amp; Honest Decomposition</h3>
+  <p>Table&nbsp;1 summarizes real-Linux paced results (with full 11-condition and raw tables in <code>report/pub_linux_tables.tex</code>). Unpaired Mann&ndash;Whitney U tests confirm statistically significant stall reductions for <code>b1_tuned</code> vs. <code>tcp_cubic</code> in paced mode on #6 (<em>p</em><sub>Holm</sub>=0.033), #7 (<em>p</em><sub>Holm</sub>=0.001), and #11 (<em>p</em><sub>Holm</sub>=0.040), and in raw mode vs. <code>tcp_cubic</code> (#6/#7/#11: <em>p</em><sub>Holm</sub>&le;0.0034) and <code>tcp_bbr</code> (#6/#7/#10: <em>p</em><sub>Holm</sub>=0.047). Wire-byte reductions vs. TCP, QUIC, <code>dup</code>, and <code>eloquent</code> are significant at <em>p</em><sub>Holm</sub>&le;4.1&times;10<sup>&minus;9</sup> on every condition.</p>
+  <p><strong>Crucial nuance:</strong> Shared pacing alone lets <code>retx_only</code> (0 proactive copies) match or edge out <code>b1_tuned</code> on paced #6 (0.01%), #10 (0.13% at 53.5&nbsp;B/tok), and #11 (0.00%), and lets real QUIC (<code>aioquic</code>) achieve 0.00&ndash;0.24% paced stall on #6/#7/#11. Adaptive redundancy earns its value specifically on <strong>severe burst #7</strong> (0.03% vs. <code>retx_only</code> 3.33%), <strong>high-RTT #10 vs. QUIC</strong> (0.26% &amp; 192&nbsp;ms TTFT vs. QUIC 1.50&ndash;1.74% &amp; 399&ndash;747&nbsp;ms TTFT), <strong>congestive queue overflow (G3)</strong> (0.00% vs. <code>retx_only</code> 2.45%, <code>dup</code> 4.55%), and <strong>raw unpaced streaming</strong> (#6: 0.05% vs. <code>retx_only</code> 0.87% &amp; QUIC 1.04&ndash;1.19%; #7: 0.98% vs. 4.46% &amp; 1.71&ndash;2.38%). Even tuned Linux TCP (<code>A6</code>: <code>thin_linear_timeouts=1</code>, RACK/TLP, <code>rto_min=50ms</code>) still stalls 1.57&ndash;12.85%.</p>
+
+  <div class="span-all">
+    <div class="fig-grid">
+      <div class="fig"><svg style="width:100%;height:auto;display:block;" xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400">
+<style>text{font-family:Inter,DejaVu Sans,Arial,sans-serif;fill:#1c1b18;}</style>
+<rect width="640" height="400" fill="#ffffff"/>
+<text x="320.0" y="24" text-anchor="middle" font-size="14" font-weight="bold">Real Linux Cond #10 (200 ms RTT, Paced): Fixed-k Pareto Frontier vs Adaptive</text>
+<line x1="70" y1="342" x2="610" y2="342" stroke="#333" stroke-width="1.2"/>
+<line x1="70" y1="45" x2="70" y2="342" stroke="#333" stroke-width="1.2"/>
+<line x1="70.0" y1="45" x2="70.0" y2="342" stroke="#eee"/>
+<text x="70.0" y="360" text-anchor="middle" font-size="11">0x</text>
+<line x1="126.8" y1="45" x2="126.8" y2="342" stroke="#eee"/>
+<text x="126.8" y="360" text-anchor="middle" font-size="11">1x</text>
+<line x1="183.7" y1="45" x2="183.7" y2="342" stroke="#eee"/>
+<text x="183.7" y="360" text-anchor="middle" font-size="11">2x</text>
+<line x1="240.5" y1="45" x2="240.5" y2="342" stroke="#eee"/>
+<text x="240.5" y="360" text-anchor="middle" font-size="11">3x</text>
+<line x1="297.4" y1="45" x2="297.4" y2="342" stroke="#eee"/>
+<text x="297.4" y="360" text-anchor="middle" font-size="11">4x</text>
+<line x1="354.2" y1="45" x2="354.2" y2="342" stroke="#eee"/>
+<text x="354.2" y="360" text-anchor="middle" font-size="11">5x</text>
+<line x1="411.1" y1="45" x2="411.1" y2="342" stroke="#eee"/>
+<text x="411.1" y="360" text-anchor="middle" font-size="11">6x</text>
+<line x1="467.9" y1="45" x2="467.9" y2="342" stroke="#eee"/>
+<text x="467.9" y="360" text-anchor="middle" font-size="11">7x</text>
+<line x1="524.7" y1="45" x2="524.7" y2="342" stroke="#eee"/>
+<text x="524.7" y="360" text-anchor="middle" font-size="11">8x</text>
+<line x1="581.6" y1="45" x2="581.6" y2="342" stroke="#eee"/>
+<text x="581.6" y="360" text-anchor="middle" font-size="11">9x</text>
+<line x1="70" y1="342.0" x2="610" y2="342.0" stroke="#eee"/>
+<text x="62" y="346.0" text-anchor="end" font-size="11">0%</text>
+<line x1="70" y1="288.0" x2="610" y2="288.0" stroke="#eee"/>
+<text x="62" y="292.0" text-anchor="end" font-size="11">1%</text>
+<line x1="70" y1="234.0" x2="610" y2="234.0" stroke="#eee"/>
+<text x="62" y="238.0" text-anchor="end" font-size="11">2%</text>
+<line x1="70" y1="180.0" x2="610" y2="180.0" stroke="#eee"/>
+<text x="62" y="184.0" text-anchor="end" font-size="11">3%</text>
+<line x1="70" y1="126.0" x2="610" y2="126.0" stroke="#eee"/>
+<text x="62" y="130.0" text-anchor="end" font-size="11">4%</text>
+<line x1="70" y1="72.0" x2="610" y2="72.0" stroke="#eee"/>
+<text x="62" y="76.0" text-anchor="end" font-size="11">5%</text>
+<text x="340.0" y="388" text-anchor="middle" font-size="12">Redundancy (extra copies per token)</text>
+<text x="18" y="193.5" text-anchor="middle" font-size="12" transform="rotate(-90 18 193.5)">Mean Stall Ratio (%)</text>
+<polyline points="76.6,117.8 129.7,136.1 186.5,206.8 240.5,208.9 300.3,201.8 352.2,284.8 408.1,293.2 463.1,315.5 518.3,275.2 573.4,263.1" fill="none" stroke="#666" stroke-width="2" stroke-dasharray="5,3"/>
+<circle cx="76.6" cy="117.8" r="4" fill="#666"/>
+<text x="82.6" y="112.8" font-size="10" fill="#555">k=0</text>
+<circle cx="129.7" cy="136.1" r="4" fill="#666"/>
+<text x="135.7" y="131.1" font-size="10" fill="#555">k=1</text>
+<circle cx="186.5" cy="206.8" r="4" fill="#666"/>
+<text x="192.5" y="201.8" font-size="10" fill="#555">k=2</text>
+<circle cx="240.5" cy="208.9" r="4" fill="#666"/>
+<text x="246.5" y="203.9" font-size="10" fill="#555">k=3</text>
+<circle cx="300.3" cy="201.8" r="4" fill="#666"/>
+<text x="306.3" y="196.8" font-size="10" fill="#555">k=4</text>
+<circle cx="352.2" cy="284.8" r="4" fill="#666"/>
+<text x="358.2" y="279.8" font-size="10" fill="#555">k=5</text>
+<circle cx="408.1" cy="293.2" r="4" fill="#666"/>
+<text x="414.1" y="288.2" font-size="10" fill="#555">k=6</text>
+<circle cx="463.1" cy="315.5" r="4" fill="#666"/>
+<text x="469.1" y="310.5" font-size="10" fill="#555">k=7</text>
+<circle cx="518.3" cy="275.2" r="4" fill="#666"/>
+<text x="524.3" y="270.2" font-size="10" fill="#555">k=8</text>
+<circle cx="573.4" cy="263.1" r="4" fill="#666"/>
+<text x="579.4" y="258.1" font-size="10" fill="#555">k=9</text>
+<circle cx="138.7" cy="328.2" r="7" fill="#b83227" stroke="#fff" stroke-width="1"/>
+<text x="146.7" y="322.2" font-size="11" font-weight="bold" fill="#b83227">b1_tuned</text>
+<circle cx="188.0" cy="333.7" r="6" fill="#d9534f" stroke="#fff" stroke-width="1"/>
+<text x="196.0" y="345.7" font-size="11" font-weight="bold" fill="#d9534f">b1 (k10)</text>
+<circle cx="145.8" cy="307.0" r="5" fill="#2a6f97" stroke="#fff" stroke-width="1"/>
+<text x="153.8" y="301.0" font-size="11" font-weight="bold" fill="#2a6f97">dup 2x</text>
+<circle cx="70.0" cy="261.2" r="5" fill="#6a4c93" stroke="#fff" stroke-width="1"/>
+<text x="78.0" y="257.2" font-size="11" font-weight="bold" fill="#6a4c93">quic_cubic</text>
+<circle cx="70.7" cy="138.2" r="5" fill="#2d6a4f" stroke="#fff" stroke-width="1"/>
+<text x="78.7" y="142.2" font-size="11" font-weight="bold" fill="#2d6a4f">tcp_bbr</text>
+<circle cx="70.6" cy="60.3" r="5" fill="#111111" stroke="#fff" stroke-width="1"/>
+<text x="78.6" y="64.3" font-size="11" font-weight="bold" fill="#111111">tcp_cubic</text>
+<circle cx="575.3" cy="342.0" r="5" fill="#888888" stroke="#fff" stroke-width="1"/>
+<text x="530.3" y="334.0" font-size="11" font-weight="bold" fill="#888888">eloquent</text>
+</svg>
+<div class="cap"><strong>Fig. 1 (Exp. A5):</strong> Real-Linux fixed-<em>k</em> (0..9) Pareto frontier on #10 paced. Both <code>b1_tuned</code> (0.26%, 1.21&times;) and <code>b1</code> (0.15%, 2.08&times;) strictly dominate every static <em>k</em> (best <em>k</em>=7: 0.49% at 6.92&times;).</div></div>
+      <div class="fig"><svg style="width:100%;height:auto;display:block;" xmlns="http://www.w3.org/2000/svg" width="640" height="380" viewBox="0 0 640 380">
+<style>text{font-family:Inter,DejaVu Sans,Arial,sans-serif;fill:#1c1b18;}</style>
+<rect width="640" height="380" fill="#ffffff"/>
+<text x="320.0" y="24" text-anchor="middle" font-size="14" font-weight="bold">Real Linux RTT Sweep (C2, 5% GE Burst 4, Paced, n=20)</text>
+<line x1="68" y1="326" x2="610" y2="326" stroke="#333" stroke-width="1.2"/>
+<line x1="68" y1="42" x2="68" y2="326" stroke="#333" stroke-width="1.2"/>
+<line x1="80.9" y1="42" x2="80.9" y2="326" stroke="#eee"/>
+<text x="80.9" y="344" text-anchor="middle" font-size="11">10</text>
+<line x1="132.5" y1="42" x2="132.5" y2="326" stroke="#eee"/>
+<text x="132.5" y="344" text-anchor="middle" font-size="11">50</text>
+<line x1="197.0" y1="42" x2="197.0" y2="326" stroke="#eee"/>
+<text x="197.0" y="344" text-anchor="middle" font-size="11">100</text>
+<line x1="326.1" y1="42" x2="326.1" y2="326" stroke="#eee"/>
+<text x="326.1" y="344" text-anchor="middle" font-size="11">200</text>
+<line x1="455.1" y1="42" x2="455.1" y2="326" stroke="#eee"/>
+<text x="455.1" y="344" text-anchor="middle" font-size="11">300</text>
+<line x1="584.2" y1="42" x2="584.2" y2="326" stroke="#eee"/>
+<text x="584.2" y="344" text-anchor="middle" font-size="11">400</text>
+<line x1="68" y1="326.0" x2="610" y2="326.0" stroke="#eee"/>
+<text x="60" y="330.0" text-anchor="end" font-size="11">0%</text>
+<line x1="68" y1="275.3" x2="610" y2="275.3" stroke="#eee"/>
+<text x="60" y="279.3" text-anchor="end" font-size="11">5%</text>
+<line x1="68" y1="224.6" x2="610" y2="224.6" stroke="#eee"/>
+<text x="60" y="228.6" text-anchor="end" font-size="11">10%</text>
+<line x1="68" y1="173.9" x2="610" y2="173.9" stroke="#eee"/>
+<text x="60" y="177.9" text-anchor="end" font-size="11">15%</text>
+<line x1="68" y1="123.1" x2="610" y2="123.1" stroke="#eee"/>
+<text x="60" y="127.1" text-anchor="end" font-size="11">20%</text>
+<line x1="68" y1="72.4" x2="610" y2="72.4" stroke="#eee"/>
+<text x="60" y="76.4" text-anchor="end" font-size="11">25%</text>
+<text x="339.0" y="368" text-anchor="middle" font-size="12">Base RTT (ms)</text>
+<text x="18" y="184.0" text-anchor="middle" font-size="12" transform="rotate(-90 18 184.0)">Mean Stall Ratio (%)</text>
+<polyline points="80.9,75.9 93.8,70.6 132.5,166.3 197.0,321.0 326.1,322.0 455.1,302.8 584.2,224.1" fill="none" stroke="#222222" stroke-width="2.4" stroke-dasharray="4,3"/>
+<circle cx="80.9" cy="75.9" r="3.5" fill="#222222"/>
+<circle cx="93.8" cy="70.6" r="3.5" fill="#222222"/>
+<circle cx="132.5" cy="166.3" r="3.5" fill="#222222"/>
+<circle cx="197.0" cy="321.0" r="3.5" fill="#222222"/>
+<circle cx="326.1" cy="322.0" r="3.5" fill="#222222"/>
+<circle cx="455.1" cy="302.8" r="3.5" fill="#222222"/>
+<circle cx="584.2" cy="224.1" r="3.5" fill="#222222"/>
+<line x1="460" y1="54" x2="485" y2="54" stroke="#222222" stroke-width="2.4" stroke-dasharray="4,3"/>
+<text x="490" y="58" font-size="11" fill="#222222" font-weight="bold">TCP CUBIC</text>
+<polyline points="80.9,314.2 93.8,252.4 132.5,273.0 197.0,179.3 326.1,323.3 455.1,314.7 584.2,226.1" fill="none" stroke="#2d6a4f" stroke-width="2.4" stroke-dasharray="6,3"/>
+<circle cx="80.9" cy="314.2" r="3.5" fill="#2d6a4f"/>
+<circle cx="93.8" cy="252.4" r="3.5" fill="#2d6a4f"/>
+<circle cx="132.5" cy="273.0" r="3.5" fill="#2d6a4f"/>
+<circle cx="197.0" cy="179.3" r="3.5" fill="#2d6a4f"/>
+<circle cx="326.1" cy="323.3" r="3.5" fill="#2d6a4f"/>
+<circle cx="455.1" cy="314.7" r="3.5" fill="#2d6a4f"/>
+<circle cx="584.2" cy="226.1" r="3.5" fill="#2d6a4f"/>
+<line x1="460" y1="72" x2="485" y2="72" stroke="#2d6a4f" stroke-width="2.4" stroke-dasharray="6,3"/>
+<text x="490" y="76" font-size="11" fill="#2d6a4f" font-weight="bold">TCP BBR</text>
+<polyline points="80.9,326.0 93.8,326.0 132.5,326.0 197.0,325.7 326.1,321.9 455.1,316.7 584.2,289.5" fill="none" stroke="#2a6f97" stroke-width="2.4" stroke-dasharray="2,2"/>
+<circle cx="80.9" cy="326.0" r="3.5" fill="#2a6f97"/>
+<circle cx="93.8" cy="326.0" r="3.5" fill="#2a6f97"/>
+<circle cx="132.5" cy="326.0" r="3.5" fill="#2a6f97"/>
+<circle cx="197.0" cy="325.7" r="3.5" fill="#2a6f97"/>
+<circle cx="326.1" cy="321.9" r="3.5" fill="#2a6f97"/>
+<circle cx="455.1" cy="316.7" r="3.5" fill="#2a6f97"/>
+<circle cx="584.2" cy="289.5" r="3.5" fill="#2a6f97"/>
+<line x1="460" y1="90" x2="485" y2="90" stroke="#2a6f97" stroke-width="2.4" stroke-dasharray="2,2"/>
+<text x="490" y="94" font-size="11" fill="#2a6f97" font-weight="bold">Dup 2x</text>
+<polyline points="80.9,326.0 93.8,326.0 132.5,326.0 197.0,320.4 326.1,325.5 455.1,317.3 584.2,315.2" fill="none" stroke="#b83227" stroke-width="2.4"/>
+<circle cx="80.9" cy="326.0" r="3.5" fill="#b83227"/>
+<circle cx="93.8" cy="326.0" r="3.5" fill="#b83227"/>
+<circle cx="132.5" cy="326.0" r="3.5" fill="#b83227"/>
+<circle cx="197.0" cy="320.4" r="3.5" fill="#b83227"/>
+<circle cx="326.1" cy="325.5" r="3.5" fill="#b83227"/>
+<circle cx="455.1" cy="317.3" r="3.5" fill="#b83227"/>
+<circle cx="584.2" cy="315.2" r="3.5" fill="#b83227"/>
+<line x1="460" y1="108" x2="485" y2="108" stroke="#b83227" stroke-width="2.4"/>
+<text x="490" y="112" font-size="11" fill="#b83227" font-weight="bold">b1_tuned (ours)</text>
+</svg>
+<div class="cap"><strong>Fig. 2 (Exp. C2):</strong> Real-Linux RTT sweep (10&ndash;400&nbsp;ms, 5% GE b=4, paced). At 400&nbsp;ms RTT, <code>b1_tuned</code> holds 1.07% stall (64.9&nbsp;B/tok) vs. <code>dup</code> 3.60%, BBR 9.85%, CUBIC 10.05%.</div></div>
+    </div>
+  </div>
+
+  <h3>4.2 Realistic Rates, Causal Pacing, &amp; Rule Ablation</h3>
+  <p>At realistic frontier-LLM rates of 20/35/50&nbsp;tok/s on Linux #10 (<code>D1/D2</code>, 3,240 runs), <code>b1_tuned</code> holds 0.24%/0.04%/0.11% stall under strictly causal online pacing vs. 4.52&ndash;5.98% (BBR) and 8.46&ndash;13.17% (CUBIC), with zero statistical stall penalty vs. oracle known-rate pacing (<em>p</em><sub>Holm</sub>&ge;0.378 everywhere).</p>
+  <p>Table&nbsp;2 shows our real-Linux rule-by-rule ablation (<code>B2</code>, <em>n</em>=20): removing holes-first packing explodes #10 stall <strong>15&times;</strong> (0.23%&rarr;3.55%, 16/20 stalled), while removing buffer scaling quadruples #7 redundancy (0.27&times;&rarr;1.07&times;) and nearly doubles #10 redundancy (1.06&times;&rarr;1.98&times;).</p>
+
+  <div class="tcap">Table 2: Real-Linux Rule Ablation (Exp. B2, Paced, n=20).</div>
+  <table>
+    <thead><tr><th>Cond</th><th>Variant</th><th>Stall % [95% CI]</th><th>Stalled</th><th>Red.</th><th>Wire</th></tr></thead>
+    <tbody><tr class="hl"><td>#7</td><td><code>b1_tuned</code></td><td>0.00 [0.00, 0.00]</td><td>0/20</td><td>0.27&times;</td><td>56.3</td></tr><tr><td>#7</td><td><code>b1_no_burst</code></td><td>0.00 [0.00, 0.00]</td><td>0/20</td><td>0.31&times;</td><td>60.1</td></tr><tr><td>#7</td><td><code>b1_no_buf</code></td><td>0.00 [0.00, 0.00]</td><td>0/20</td><td>1.07&times;</td><td>61.4</td></tr><tr><td>#7</td><td><code>b1_no_holes</code></td><td>0.00 [0.00, 0.00]</td><td>0/20</td><td>0.30&times;</td><td>58.4</td></tr><tr><td>#7</td><td><code>b1_no_bucket</code></td><td>0.29 [0.00, 0.64]</td><td>3/20</td><td>0.40&times;</td><td>58.4</td></tr><tr><td>#7</td><td><code>b1_tfrc</code></td><td>0.00 [0.00, 0.00]</td><td>0/20</td><td>0.21&times;</td><td>56.4</td></tr><tr class="hl"><td>#10</td><td><code>b1_tuned</code></td><td>0.23 [0.00, 0.57]</td><td>2/20</td><td>1.06&times;</td><td>60.7</td></tr><tr><td>#10</td><td><code>b1_no_burst</code></td><td>0.04 [0.00, 0.09]</td><td>2/20</td><td>1.08&times;</td><td>61.2</td></tr><tr><td>#10</td><td><code>b1_no_buf</code></td><td>0.51 [0.00, 1.20]</td><td>3/20</td><td>1.98&times;</td><td>68.3</td></tr><tr><td>#10</td><td><code>b1_no_holes</code></td><td>3.55 [2.31, 4.95]</td><td>16/20</td><td>1.18&times;</td><td>63.1</td></tr><tr><td>#10</td><td><code>b1_no_bucket</code></td><td>0.23 [0.02, 0.55]</td><td>4/20</td><td>1.14&times;</td><td>62.1</td></tr><tr><td>#10</td><td><code>b1_tfrc</code></td><td>0.15 [0.00, 0.35]</td><td>3/20</td><td>0.40&times;</td><td>57.1</td></tr></tbody>
+  </table>
+
+  <h3>4.3 Cellular LTE Replay, Outages, &amp; Live Eduroam Wi-Fi</h3>
+  <p>On real Mahimahi LTE driving traces (<code>C5</code>, Table&nbsp;3, Fig.&nbsp;3, 540 runs), <code>b1_tuned</code> and <code>b1_tfrc</code> achieve <strong>0.00% paced stall across all three carriers</strong> (0/45 runs) at only 53.3&ndash;54.5&nbsp;B/tok (35% less wire traffic than TCP's 84.3&nbsp;B/tok). Under 0.2&ndash;5.0&nbsp;s mid-stream blackholes (<code>C7</code>, Fig.&nbsp;4), <code>b1_tuned</code> cuts 0.5&nbsp;s outage stall from 10.1&ndash;10.7% (TCP) to 0.85% and recovers immediately after 5&nbsp;s outages (TTLT 8.96&nbsp;s vs. TCP 12.0&nbsp;s). Across continuous-time 50&ndash;500&nbsp;ms bursts (<code>C3</code>) and 0.25&ndash;20&nbsp;Mbps FIFO/<code>fq_codel</code> matrices (<code>C4</code>), <code>b1_tuned</code> achieves 0.00% stall on all ten 1-BDP cells (0.25&nbsp;M FIFO: <code>dup</code> 10.0%, BBR 14.7%, CUBIC 37.5%).</p>
+
+  <div class="tcap">Table 3: Real-Linux Mahimahi LTE Driving Trace Replay (Exp. C5, Paced, n=15).</div>
+  <table>
+    <thead><tr><th>LTE Trace</th><th>Protocol</th><th>Stall %</th><th>Red.</th><th>Wire (B/tok)</th></tr></thead>
+    <tbody><tr><td>AT&amp;T LTE</td><td><code>tcp_cubic</code></td><td>0.00%</td><td>0.00&times;</td><td>84.2</td></tr><tr><td>AT&amp;T LTE</td><td><code>tcp_bbr</code></td><td>0.00%</td><td>0.01&times;</td><td>84.3</td></tr><tr><td>AT&amp;T LTE</td><td><code>dup</code></td><td>0.00%</td><td>1.23&times;</td><td>115.4</td></tr><tr><td>AT&amp;T LTE</td><td><code>eloquent</code></td><td>0.00%</td><td>3.46&times;</td><td>79.8</td></tr><tr class="hl"><td>AT&amp;T LTE</td><td><code>b1_tuned</code></td><td>0.00%</td><td>0.13&times;</td><td>54.2</td></tr><tr class="hl"><td>AT&amp;T LTE</td><td><code>b1_tfrc</code></td><td>0.00%</td><td>0.10&times;</td><td>53.6</td></tr><tr><td>T-Mobile LTE</td><td><code>tcp_cubic</code></td><td>0.14%</td><td>0.01&times;</td><td>84.3</td></tr><tr><td>T-Mobile LTE</td><td><code>tcp_bbr</code></td><td>0.60%</td><td>0.01&times;</td><td>84.5</td></tr><tr><td>T-Mobile LTE</td><td><code>dup</code></td><td>0.00%</td><td>1.25&times;</td><td>115.2</td></tr><tr><td>T-Mobile LTE</td><td><code>eloquent</code></td><td>0.00%</td><td>3.73&times;</td><td>82.2</td></tr><tr class="hl"><td>T-Mobile LTE</td><td><code>b1_tuned</code></td><td>0.00%</td><td>0.18&times;</td><td>54.3</td></tr><tr class="hl"><td>T-Mobile LTE</td><td><code>b1_tfrc</code></td><td>0.00%</td><td>0.19&times;</td><td>54.5</td></tr><tr><td>Verizon LTE</td><td><code>tcp_cubic</code></td><td>0.46%</td><td>0.01&times;</td><td>84.3</td></tr><tr><td>Verizon LTE</td><td><code>tcp_bbr</code></td><td>0.51%</td><td>0.01&times;</td><td>84.4</td></tr><tr><td>Verizon LTE</td><td><code>dup</code></td><td>0.00%</td><td>1.22&times;</td><td>114.8</td></tr><tr><td>Verizon LTE</td><td><code>eloquent</code></td><td>0.00%</td><td>3.51&times;</td><td>80.3</td></tr><tr class="hl"><td>Verizon LTE</td><td><code>b1_tuned</code></td><td>0.00%</td><td>0.09&times;</td><td>54.3</td></tr><tr class="hl"><td>Verizon LTE</td><td><code>b1_tfrc</code></td><td>0.00%</td><td>0.08&times;</td><td>53.3</td></tr></tbody>
+  </table>
+
+  <p><strong>Live Campus <code>eduroam</code> Wi-Fi Probe &amp; Reorder Guard (C6):</strong> Probing our live host Wi-Fi (eduroam_2G (2472.0 MHz, -42 dBm), 600 rapid 50&nbsp;ms ICMP probes, Table&nbsp;4) revealed <strong>0.00% packet loss but 24.5&ndash;50.4&nbsp;ms p95 jitter</strong> (up to 135&nbsp;ms RTT spikes) due to 2.4&nbsp;GHz contention. In our initial <code>C6</code> test, 20&ndash;50&nbsp;ms zero-loss jitter caused unguarded <code>b1_tuned</code> to trigger false hole retransmissions (0.44&ndash;1.18&times;). Adding the RFC&nbsp;6675-style reorder guard (<code>b1_tuned_rg</code>, Table&nbsp;5) reduces jitter redundancy while maintaining 0.00% stall and preserving burst-loss protection on #7/#10.</p>
+
+  <div class="tcap">Table 4: Live Campus Eduroam Wi-Fi Probe (200 probes/target, 50&nbsp;ms cadence).</div>
+  <table>
+    <thead><tr><th>Target</th><th>Loss</th><th>RTT med / p95 / max (ms)</th><th>Jitter mean / p95 (ms)</th></tr></thead>
+    <tbody><tr><td><code>wifi_gateway</code></td><td>0.00%</td><td>4.31 / 24.0 / 108.0</td><td>9.5 / 50.35</td></tr><tr><td><code>cloudflare_1.1.1.1</code></td><td>0.00%</td><td>38.6 / 56.1 / 135.0</td><td>20.8 / 37.1</td></tr><tr><td><code>google_8.8.8.8</code></td><td>0.00%</td><td>52.6 / 62.5 / 108.0</td><td>9.91 / 24.5</td></tr></tbody>
+  </table>
+
+  <div class="tcap">Table 5: Real-Linux Reorder Guard Verification (Paced, n=15).</div>
+  <table>
+    <thead><tr><th>Scenario</th><th>Protocol</th><th>Stall %</th><th>Red.</th><th>Wire (B/tok)</th></tr></thead>
+    <tbody><tr><td><code>jitter_20ms</code></td><td><code>b1_tuned</code></td><td>0.00%</td><td>0.43&times;</td><td>55.6</td></tr><tr class="hl"><td><code>jitter_20ms</code></td><td><code>b1_tuned_rg</code></td><td>0.00%</td><td>0.29&times;</td><td>54.5</td></tr><tr><td><code>jitter_20ms</code></td><td><code>b1_tfrc_split</code></td><td>0.00%</td><td>0.11&times;</td><td>53.1</td></tr><tr><td><code>jitter_50ms</code></td><td><code>b1_tuned</code></td><td>0.00%</td><td>0.83&times;</td><td>59.0</td></tr><tr class="hl"><td><code>jitter_50ms</code></td><td><code>b1_tuned_rg</code></td><td>0.00%</td><td>0.52&times;</td><td>56.5</td></tr><tr><td><code>jitter_50ms</code></td><td><code>b1_tfrc_split</code></td><td>0.00%</td><td>0.39&times;</td><td>55.5</td></tr><tr><td><code>cond7_burst8</code></td><td><code>b1_tuned</code></td><td>0.00%</td><td>0.49&times;</td><td>62.2</td></tr><tr class="hl"><td><code>cond7_burst8</code></td><td><code>b1_tuned_rg</code></td><td>0.00%</td><td>0.29&times;</td><td>58.7</td></tr><tr><td><code>cond7_burst8</code></td><td><code>b1_tfrc_split</code></td><td>0.00%</td><td>0.17&times;</td><td>57.7</td></tr><tr><td><code>cond10_rtt200</code></td><td><code>b1_tuned</code></td><td>0.02%</td><td>1.28&times;</td><td>63.0</td></tr><tr class="hl"><td><code>cond10_rtt200</code></td><td><code>b1_tuned_rg</code></td><td>0.00%</td><td>1.21&times;</td><td>62.5</td></tr><tr><td><code>cond10_rtt200</code></td><td><code>b1_tfrc_split</code></td><td>0.10%</td><td>0.22&times;</td><td>55.6</td></tr></tbody>
+  </table>
+
+  <div class="span-all">
+    <div class="fig-grid">
+      <div class="fig"><svg style="width:100%;height:auto;display:block;" xmlns="http://www.w3.org/2000/svg" width="680" height="390" viewBox="0 0 680 390">
+<style>text{font-family:Inter,DejaVu Sans,Arial,sans-serif;fill:#1c1b18;}</style>
+<rect width="680" height="390" fill="#ffffff"/>
+<text x="340.0" y="24" text-anchor="middle" font-size="14" font-weight="bold">Real Linux Mahimahi Cellular LTE Trace Replay (C5, Paced, n=15)</text>
+<line x1="68" y1="326" x2="652" y2="326" stroke="#333" stroke-width="1.2"/>
+<line x1="68" y1="44" x2="68" y2="326" stroke="#333" stroke-width="1.2"/>
+<line x1="68" y1="326.0" x2="652" y2="326.0" stroke="#eee"/>
+<text x="60" y="330.0" text-anchor="end" font-size="11">0%</text>
+<line x1="68" y1="269.6" x2="652" y2="269.6" stroke="#eee"/>
+<text x="60" y="273.6" text-anchor="end" font-size="11">2%</text>
+<line x1="68" y1="213.2" x2="652" y2="213.2" stroke="#eee"/>
+<text x="60" y="217.2" text-anchor="end" font-size="11">4%</text>
+<line x1="68" y1="156.8" x2="652" y2="156.8" stroke="#eee"/>
+<text x="60" y="160.8" text-anchor="end" font-size="11">6%</text>
+<line x1="68" y1="100.4" x2="652" y2="100.4" stroke="#eee"/>
+<text x="60" y="104.4" text-anchor="end" font-size="11">8%</text>
+<line x1="68" y1="44.0" x2="652" y2="44.0" stroke="#eee"/>
+<text x="60" y="48.0" text-anchor="end" font-size="11">10%</text>
+<text x="18" y="185.0" text-anchor="middle" font-size="12" transform="rotate(-90 18 185.0)">Mean Stall Ratio (%)</text>
+<text x="165.3" y="346" text-anchor="middle" font-size="12" font-weight="bold">AT&T LTE</text>
+<rect x="84.0" y="326.0" width="24.1" height="1.0" fill="#222222" rx="2"/>
+<text x="96.1" y="322.0" text-anchor="middle" font-size="9" fill="#222222">0.0%</text>
+<rect x="111.1" y="326.0" width="24.1" height="1.0" fill="#2d6a4f" rx="2"/>
+<text x="123.2" y="322.0" text-anchor="middle" font-size="9" fill="#2d6a4f">0.0%</text>
+<rect x="138.2" y="326.0" width="24.1" height="1.0" fill="#2a6f97" rx="2"/>
+<text x="150.3" y="322.0" text-anchor="middle" font-size="9" fill="#2a6f97">0.0%</text>
+<rect x="165.3" y="326.0" width="24.1" height="1.0" fill="#888888" rx="2"/>
+<text x="177.4" y="322.0" text-anchor="middle" font-size="9" fill="#888888">0.0%</text>
+<rect x="192.4" y="326.0" width="24.1" height="1.0" fill="#b83227" rx="2"/>
+<text x="204.5" y="322.0" text-anchor="middle" font-size="9" fill="#b83227">0.0%</text>
+<rect x="219.6" y="326.0" width="24.1" height="1.0" fill="#d97706" rx="2"/>
+<text x="231.6" y="322.0" text-anchor="middle" font-size="9" fill="#d97706">0.0%</text>
+<text x="360.0" y="346" text-anchor="middle" font-size="12" font-weight="bold">T-Mobile LTE</text>
+<rect x="278.7" y="322.1" width="24.1" height="3.9" fill="#222222" rx="2"/>
+<text x="290.7" y="318.1" text-anchor="middle" font-size="9" fill="#222222">0.1%</text>
+<rect x="305.8" y="309.1" width="24.1" height="16.9" fill="#2d6a4f" rx="2"/>
+<text x="317.8" y="305.1" text-anchor="middle" font-size="9" fill="#2d6a4f">0.6%</text>
+<rect x="332.9" y="326.0" width="24.1" height="1.0" fill="#2a6f97" rx="2"/>
+<text x="344.9" y="322.0" text-anchor="middle" font-size="9" fill="#2a6f97">0.0%</text>
+<rect x="360.0" y="326.0" width="24.1" height="1.0" fill="#888888" rx="2"/>
+<text x="372.1" y="322.0" text-anchor="middle" font-size="9" fill="#888888">0.0%</text>
+<rect x="387.1" y="326.0" width="24.1" height="1.0" fill="#b83227" rx="2"/>
+<text x="399.2" y="322.0" text-anchor="middle" font-size="9" fill="#b83227">0.0%</text>
+<rect x="414.2" y="326.0" width="24.1" height="1.0" fill="#d97706" rx="2"/>
+<text x="426.3" y="322.0" text-anchor="middle" font-size="9" fill="#d97706">0.0%</text>
+<text x="554.7" y="346" text-anchor="middle" font-size="12" font-weight="bold">Verizon LTE</text>
+<rect x="473.3" y="312.9" width="24.1" height="13.1" fill="#222222" rx="2"/>
+<text x="485.4" y="308.9" text-anchor="middle" font-size="9" fill="#222222">0.5%</text>
+<rect x="500.4" y="311.7" width="24.1" height="14.3" fill="#2d6a4f" rx="2"/>
+<text x="512.5" y="307.7" text-anchor="middle" font-size="9" fill="#2d6a4f">0.5%</text>
+<rect x="527.6" y="326.0" width="24.1" height="1.0" fill="#2a6f97" rx="2"/>
+<text x="539.6" y="322.0" text-anchor="middle" font-size="9" fill="#2a6f97">0.0%</text>
+<rect x="554.7" y="326.0" width="24.1" height="1.0" fill="#888888" rx="2"/>
+<text x="566.7" y="322.0" text-anchor="middle" font-size="9" fill="#888888">0.0%</text>
+<rect x="581.8" y="326.0" width="24.1" height="1.0" fill="#b83227" rx="2"/>
+<text x="593.8" y="322.0" text-anchor="middle" font-size="9" fill="#b83227">0.0%</text>
+<rect x="608.9" y="326.0" width="24.1" height="1.0" fill="#d97706" rx="2"/>
+<text x="620.9" y="322.0" text-anchor="middle" font-size="9" fill="#d97706">0.0%</text>
+<rect x="68" y="367" width="10" height="10" fill="#222222" rx="1"/>
+<text x="82" y="376" font-size="10.5">CUBIC</text>
+<rect x="164" y="367" width="10" height="10" fill="#2d6a4f" rx="1"/>
+<text x="178" y="376" font-size="10.5">BBR</text>
+<rect x="260" y="367" width="10" height="10" fill="#2a6f97" rx="1"/>
+<text x="274" y="376" font-size="10.5">Dup 2x</text>
+<rect x="356" y="367" width="10" height="10" fill="#888888" rx="1"/>
+<text x="370" y="376" font-size="10.5">Eloquent</text>
+<rect x="452" y="367" width="10" height="10" fill="#b83227" rx="1"/>
+<text x="466" y="376" font-size="10.5">b1_tuned</text>
+<rect x="548" y="367" width="10" height="10" fill="#d97706" rx="1"/>
+<text x="562" y="376" font-size="10.5">b1_tfrc</text>
+</svg>
+<div class="cap"><strong>Fig. 3 (Exp. C5):</strong> Real-Linux Mahimahi LTE driving replay (paced, <em>n</em>=15): 0.00% stall across all three carriers for <code>b1_tuned</code> and <code>b1_tfrc</code>.</div></div>
+      <div class="fig"><svg style="width:100%;height:auto;display:block;" xmlns="http://www.w3.org/2000/svg" width="640" height="380" viewBox="0 0 640 380">
+<style>text{font-family:Inter,DejaVu Sans,Arial,sans-serif;fill:#1c1b18;}</style>
+<rect width="640" height="380" fill="#ffffff"/>
+<text x="320.0" y="24" text-anchor="middle" font-size="14" font-weight="bold">Real Linux Mid-Stream Blackhole Outages (C7, 0.2-5.0 s, Paced, n=10)</text>
+<line x1="68" y1="326" x2="610" y2="326" stroke="#333" stroke-width="1.2"/>
+<line x1="68" y1="42" x2="68" y2="326" stroke="#333" stroke-width="1.2"/>
+<line x1="88.8" y1="42" x2="88.8" y2="326" stroke="#eee"/>
+<text x="88.8" y="344" text-anchor="middle" font-size="11">0.2s</text>
+<line x1="172.2" y1="42" x2="172.2" y2="326" stroke="#eee"/>
+<text x="172.2" y="344" text-anchor="middle" font-size="11">1s</text>
+<line x1="276.5" y1="42" x2="276.5" y2="326" stroke="#eee"/>
+<text x="276.5" y="344" text-anchor="middle" font-size="11">2s</text>
+<line x1="380.7" y1="42" x2="380.7" y2="326" stroke="#eee"/>
+<text x="380.7" y="344" text-anchor="middle" font-size="11">3s</text>
+<line x1="484.9" y1="42" x2="484.9" y2="326" stroke="#eee"/>
+<text x="484.9" y="344" text-anchor="middle" font-size="11">4s</text>
+<line x1="589.2" y1="42" x2="589.2" y2="326" stroke="#eee"/>
+<text x="589.2" y="344" text-anchor="middle" font-size="11">5s</text>
+<line x1="68" y1="326.0" x2="610" y2="326.0" stroke="#eee"/>
+<text x="60" y="330.0" text-anchor="end" font-size="11">0%</text>
+<line x1="68" y1="265.1" x2="610" y2="265.1" stroke="#eee"/>
+<text x="60" y="269.1" text-anchor="end" font-size="11">15%</text>
+<line x1="68" y1="204.3" x2="610" y2="204.3" stroke="#eee"/>
+<text x="60" y="208.3" text-anchor="end" font-size="11">30%</text>
+<line x1="68" y1="143.4" x2="610" y2="143.4" stroke="#eee"/>
+<text x="60" y="147.4" text-anchor="end" font-size="11">45%</text>
+<line x1="68" y1="82.6" x2="610" y2="82.6" stroke="#eee"/>
+<text x="60" y="86.6" text-anchor="end" font-size="11">60%</text>
+<text x="339.0" y="368" text-anchor="middle" font-size="12">Outage Duration (seconds)</text>
+<text x="18" y="184.0" text-anchor="middle" font-size="12" transform="rotate(-90 18 184.0)">Mean Stall Ratio (%)</text>
+<polyline points="88.8,326.0 120.1,285.2 172.2,220.9 380.7,141.6 589.2,66.9" fill="none" stroke="#222222" stroke-width="2.4" stroke-dasharray="4,3"/>
+<circle cx="88.8" cy="326.0" r="3.5" fill="#222222"/>
+<circle cx="120.1" cy="285.2" r="3.5" fill="#222222"/>
+<circle cx="172.2" cy="220.9" r="3.5" fill="#222222"/>
+<circle cx="380.7" cy="141.6" r="3.5" fill="#222222"/>
+<circle cx="589.2" cy="66.9" r="3.5" fill="#222222"/>
+<line x1="88" y1="54" x2="113" y2="54" stroke="#222222" stroke-width="2.4" stroke-dasharray="4,3"/>
+<text x="118" y="58" font-size="11" fill="#222222" font-weight="bold">TCP CUBIC</text>
+<polyline points="88.8,326.0 120.1,282.4 172.2,225.7 380.7,141.1 589.2,66.4" fill="none" stroke="#2d6a4f" stroke-width="2.4" stroke-dasharray="6,3"/>
+<circle cx="88.8" cy="326.0" r="3.5" fill="#2d6a4f"/>
+<circle cx="120.1" cy="282.4" r="3.5" fill="#2d6a4f"/>
+<circle cx="172.2" cy="225.7" r="3.5" fill="#2d6a4f"/>
+<circle cx="380.7" cy="141.1" r="3.5" fill="#2d6a4f"/>
+<circle cx="589.2" cy="66.4" r="3.5" fill="#2d6a4f"/>
+<line x1="88" y1="72" x2="113" y2="72" stroke="#2d6a4f" stroke-width="2.4" stroke-dasharray="6,3"/>
+<text x="118" y="76" font-size="11" fill="#2d6a4f" font-weight="bold">TCP BBR</text>
+<polyline points="88.8,326.0 120.1,321.8 172.2,279.8 380.7,174.3 589.2,117.0" fill="none" stroke="#2a6f97" stroke-width="2.4" stroke-dasharray="2,2"/>
+<circle cx="88.8" cy="326.0" r="3.5" fill="#2a6f97"/>
+<circle cx="120.1" cy="321.8" r="3.5" fill="#2a6f97"/>
+<circle cx="172.2" cy="279.8" r="3.5" fill="#2a6f97"/>
+<circle cx="380.7" cy="174.3" r="3.5" fill="#2a6f97"/>
+<circle cx="589.2" cy="117.0" r="3.5" fill="#2a6f97"/>
+<line x1="88" y1="90" x2="113" y2="90" stroke="#2a6f97" stroke-width="2.4" stroke-dasharray="2,2"/>
+<text x="118" y="94" font-size="11" fill="#2a6f97" font-weight="bold">Dup 2x</text>
+<polyline points="88.8,326.0 120.1,322.5 172.2,280.3 380.7,174.6 589.2,116.9" fill="none" stroke="#b83227" stroke-width="2.4"/>
+<circle cx="88.8" cy="326.0" r="3.5" fill="#b83227"/>
+<circle cx="120.1" cy="322.5" r="3.5" fill="#b83227"/>
+<circle cx="172.2" cy="280.3" r="3.5" fill="#b83227"/>
+<circle cx="380.7" cy="174.6" r="3.5" fill="#b83227"/>
+<circle cx="589.2" cy="116.9" r="3.5" fill="#b83227"/>
+<line x1="88" y1="108" x2="113" y2="108" stroke="#b83227" stroke-width="2.4"/>
+<text x="118" y="112" font-size="11" fill="#b83227" font-weight="bold">b1_tuned (ours)</text>
+</svg>
+<div class="cap"><strong>Fig. 4 (Exp. C7):</strong> Mid-stream blackhole outages (0.2&ndash;5.0&nbsp;s): <code>b1_tuned</code> avoids TCP's exponential RTO backoff upon link recovery.</div></div>
+    </div>
+  </div>
+
+  <h3>4.4 Multi-Stream Fairness, Split-Budget TFRC, &amp; Scalability</h3>
+  <p>In 60&nbsp;s 1&ndash;20 stream fairness tests (<code>G1</code>, Fig.&nbsp;5), 20&times; <code>b1_tuned</code> on 1&nbsp;Mbps leaves 44.3% to CUBIC and 51.9% to BBR (0.08% stall) vs. Eloquent dragging BBR to 29.6%. Across 20&ndash;200&nbsp;ms mixed RTTs (<code>G4</code>), 10&times; <code>b1_tuned</code> leaves 66&ndash;74% to TCP. On a 1&nbsp;Mbps FIFO link shared with 30&nbsp;ms probes (<code>G5</code>), 1&ndash;5&times; <code>b1_tuned</code> adds just +0.0&ndash;0.1&nbsp;ms p95 queueing delay vs. +846&nbsp;ms for bulk TCP CUBIC.</p>
+  <p>Table&nbsp;6 compares full-stream TFRC (<code>b1_tfrc</code>) against split-budget TFRC (<code>b1_tfrc_split</code>) under extreme 20-stream contention (<code>G2</code>). Shedding proactive copies under 500&nbsp;ms+ FIFO queue buildup yields <strong>76&ndash;92% of solo throughput to TCP</strong> even with 20 concurrent streams (3&times; more TCP throughput than <code>b1_tuned</code> at 0.5&nbsp;Mbps), revealing a fundamental trade-off: when 20 streams saturate a tight FIFO queue alongside TCP, either UDP keeps proactive copies for &lt;3% stalls (<code>b1_tuned</code>, 44&ndash;56% TCP share at 1&nbsp;Mbps) or sheds them to give TCP 85% share while accepting 1-RTT queue-drop stalls (<code>b1_tfrc_split</code>). On a single UDP socket (<code>H1</code>), 1,000 concurrent <code>b1_tuned</code> streams consume 1.69&nbsp;ms CPU/stream and 58.1&nbsp;MB RSS (59,063&nbsp;pkt/s).</p>
+
+  <div class="tcap">Table 6: Extreme 20-Stream Fairness &amp; TFRC Trade-Off (Exp. G2, 30&nbsp;s).</div>
+  <table>
+    <thead><tr><th>Link / CC</th><th>Streams</th><th>TCP Mbps (% Solo)</th><th>UDP Mbps</th><th>Token Stall</th></tr></thead>
+    <tbody><tr class="hl"><td>0.5M / CUBIC</td><td>20&times; <code>b1_tfrc_split</code></td><td>0.347 (76%)</td><td>0.251</td><td>18.27%</td></tr><tr><td>0.5M / CUBIC</td><td>20&times; <code>b1_tfrc</code></td><td>0.097 (21%)</td><td>0.503</td><td>23.49%</td></tr><tr class="hl"><td>0.5M / CUBIC</td><td>20&times; <code>b1_tuned</code></td><td>0.101 (22%)</td><td>0.693</td><td>2.82%</td></tr><tr><td>0.5M / CUBIC</td><td>20&times; <code>eloquent</code></td><td>0.085 (18%)</td><td>1.120</td><td>3.93%</td></tr><tr class="hl"><td>0.5M / BBR</td><td>20&times; <code>b1_tfrc_split</code></td><td>0.378 (84%)</td><td>0.224</td><td>29.85%</td></tr><tr><td>0.5M / BBR</td><td>20&times; <code>b1_tfrc</code></td><td>0.171 (38%)</td><td>0.445</td><td>31.51%</td></tr><tr class="hl"><td>0.5M / BBR</td><td>20&times; <code>b1_tuned</code></td><td>0.131 (29%)</td><td>0.690</td><td>2.87%</td></tr><tr><td>0.5M / BBR</td><td>20&times; <code>eloquent</code></td><td>0.151 (33%)</td><td>0.758</td><td>9.79%</td></tr><tr class="hl"><td>1M / CUBIC</td><td>20&times; <code>b1_tfrc_split</code></td><td>0.801 (85%)</td><td>0.288</td><td>12.83%</td></tr><tr><td>1M / CUBIC</td><td>20&times; <code>b1_tfrc</code></td><td>0.383 (41%)</td><td>0.606</td><td>2.95%</td></tr><tr class="hl"><td>1M / CUBIC</td><td>20&times; <code>b1_tuned</code></td><td>0.415 (44%)</td><td>0.590</td><td>0.05%</td></tr><tr><td>1M / CUBIC</td><td>20&times; <code>eloquent</code></td><td>0.276 (29%)</td><td>1.191</td><td>0.01%</td></tr><tr class="hl"><td>1M / BBR</td><td>20&times; <code>b1_tfrc_split</code></td><td>0.801 (85%)</td><td>0.288</td><td>16.37%</td></tr><tr><td>1M / BBR</td><td>20&times; <code>b1_tfrc</code></td><td>0.383 (41%)</td><td>0.588</td><td>4.78%</td></tr><tr class="hl"><td>1M / BBR</td><td>20&times; <code>b1_tuned</code></td><td>0.523 (56%)</td><td>0.558</td><td>0.27%</td></tr><tr><td>1M / BBR</td><td>20&times; <code>eloquent</code></td><td>0.346 (37%)</td><td>1.058</td><td>0.00%</td></tr></tbody>
+  </table>
+
+  <div class="fig"><svg style="width:100%;height:auto;display:block;" xmlns="http://www.w3.org/2000/svg" width="640" height="380" viewBox="0 0 640 380">
+<style>text{font-family:Inter,DejaVu Sans,Arial,sans-serif;fill:#1c1b18;}</style>
+<rect width="640" height="380" fill="#ffffff"/>
+<text x="320.0" y="24" text-anchor="middle" font-size="14" font-weight="bold">Real Linux Multi-Stream Fairness (G1, 1 Mbps Bottleneck, 60 s)</text>
+<line x1="68" y1="326" x2="610" y2="326" stroke="#333" stroke-width="1.2"/>
+<line x1="68" y1="42" x2="68" y2="326" stroke="#333" stroke-width="1.2"/>
+<line x1="68.0" y1="42" x2="68.0" y2="326" stroke="#eee"/>
+<text x="68.0" y="344" text-anchor="middle" font-size="11">0</text>
+<line x1="93.8" y1="42" x2="93.8" y2="326" stroke="#eee"/>
+<text x="93.8" y="344" text-anchor="middle" font-size="11">1</text>
+<line x1="197.0" y1="42" x2="197.0" y2="326" stroke="#eee"/>
+<text x="197.0" y="344" text-anchor="middle" font-size="11">5</text>
+<line x1="326.1" y1="42" x2="326.1" y2="326" stroke="#eee"/>
+<text x="326.1" y="344" text-anchor="middle" font-size="11">10</text>
+<line x1="455.1" y1="42" x2="455.1" y2="326" stroke="#eee"/>
+<text x="455.1" y="344" text-anchor="middle" font-size="11">15</text>
+<line x1="584.2" y1="42" x2="584.2" y2="326" stroke="#eee"/>
+<text x="584.2" y="344" text-anchor="middle" font-size="11">20</text>
+<line x1="68" y1="326.0" x2="610" y2="326.0" stroke="#eee"/>
+<text x="60" y="330.0" text-anchor="end" font-size="11">0.0</text>
+<line x1="68" y1="271.9" x2="610" y2="271.9" stroke="#eee"/>
+<text x="60" y="275.9" text-anchor="end" font-size="11">0.2</text>
+<line x1="68" y1="217.8" x2="610" y2="217.8" stroke="#eee"/>
+<text x="60" y="221.8" text-anchor="end" font-size="11">0.4</text>
+<line x1="68" y1="163.7" x2="610" y2="163.7" stroke="#eee"/>
+<text x="60" y="167.7" text-anchor="end" font-size="11">0.6</text>
+<line x1="68" y1="109.6" x2="610" y2="109.6" stroke="#eee"/>
+<text x="60" y="113.6" text-anchor="end" font-size="11">0.8</text>
+<line x1="68" y1="55.5" x2="610" y2="55.5" stroke="#eee"/>
+<text x="60" y="59.5" text-anchor="end" font-size="11">1.0</text>
+<text x="339.0" y="368" text-anchor="middle" font-size="12">Concurrent Token Streams</text>
+<text x="18" y="184.0" text-anchor="middle" font-size="12" transform="rotate(-90 18 184.0)">Competing TCP Throughput (Mbps)</text>
+<polyline points="68.0,70.4 93.8,77.6 197.0,118.5 326.1,156.1 584.2,212.7" fill="none" stroke="#b83227" stroke-width="2.4"/>
+<circle cx="68.0" cy="70.4" r="3.5" fill="#b83227"/>
+<circle cx="93.8" cy="77.6" r="3.5" fill="#b83227"/>
+<circle cx="197.0" cy="118.5" r="3.5" fill="#b83227"/>
+<circle cx="326.1" cy="156.1" r="3.5" fill="#b83227"/>
+<circle cx="584.2" cy="212.7" r="3.5" fill="#b83227"/>
+<line x1="445" y1="54" x2="470" y2="54" stroke="#b83227" stroke-width="2.4"/>
+<text x="475" y="58" font-size="11" fill="#b83227" font-weight="bold">CUBIC vs b1_tuned</text>
+<polyline points="68.0,71.4 93.8,80.9 197.0,113.9 326.1,142.8 584.2,193.9" fill="none" stroke="#2d6a4f" stroke-width="2.4"/>
+<circle cx="68.0" cy="71.4" r="3.5" fill="#2d6a4f"/>
+<circle cx="93.8" cy="80.9" r="3.5" fill="#2d6a4f"/>
+<circle cx="197.0" cy="113.9" r="3.5" fill="#2d6a4f"/>
+<circle cx="326.1" cy="142.8" r="3.5" fill="#2d6a4f"/>
+<circle cx="584.2" cy="193.9" r="3.5" fill="#2d6a4f"/>
+<line x1="445" y1="72" x2="470" y2="72" stroke="#2d6a4f" stroke-width="2.4"/>
+<text x="475" y="76" font-size="11" fill="#2d6a4f" font-weight="bold">BBR vs b1_tuned</text>
+<polyline points="68.0,70.4 93.8,86.5 197.0,151.5 326.1,203.4 584.2,236.4" fill="none" stroke="#666666" stroke-width="2.4" stroke-dasharray="5,3"/>
+<circle cx="68.0" cy="70.4" r="3.5" fill="#666666"/>
+<circle cx="93.8" cy="86.5" r="3.5" fill="#666666"/>
+<circle cx="197.0" cy="151.5" r="3.5" fill="#666666"/>
+<circle cx="326.1" cy="203.4" r="3.5" fill="#666666"/>
+<circle cx="584.2" cy="236.4" r="3.5" fill="#666666"/>
+<line x1="445" y1="90" x2="470" y2="90" stroke="#666666" stroke-width="2.4" stroke-dasharray="5,3"/>
+<text x="475" y="94" font-size="11" fill="#666666" font-weight="bold">CUBIC vs Eloquent</text>
+<polyline points="68.0,71.4 93.8,85.6 197.0,138.4 326.1,179.3 584.2,250.6" fill="none" stroke="#2a6f97" stroke-width="2.4" stroke-dasharray="5,3"/>
+<circle cx="68.0" cy="71.4" r="3.5" fill="#2a6f97"/>
+<circle cx="93.8" cy="85.6" r="3.5" fill="#2a6f97"/>
+<circle cx="197.0" cy="138.4" r="3.5" fill="#2a6f97"/>
+<circle cx="326.1" cy="179.3" r="3.5" fill="#2a6f97"/>
+<circle cx="584.2" cy="250.6" r="3.5" fill="#2a6f97"/>
+<line x1="445" y1="108" x2="470" y2="108" stroke="#2a6f97" stroke-width="2.4" stroke-dasharray="5,3"/>
+<text x="475" y="112" font-size="11" fill="#2a6f97" font-weight="bold">BBR vs Eloquent</text>
+</svg>
+<div class="cap"><strong>Fig. 5 (Exp. G1):</strong> 60&nbsp;s 1&ndash;20 stream fairness on a 1&nbsp;Mbps bottleneck.</div></div>
+
+  <h2>5. Simulator Bounds, FEC, &amp; Edge Cases</h2>
+  <p>Our 32-dataset simulator suite (<code>results_sim/</code>) establishes: (1) <strong>Systematic FEC fails</strong> (XOR, RS(4,2), RS(4,4), SW-W4 stall 22.4&ndash;29.4% on #10 due to block delay); (2) <strong>Clairvoyant oracle (B6) &amp; contextual bandit (B9):</strong> an omniscient oracle achieves 0.00% stall at 0.056&times;, while a bandit trained on disjoint seeds <code>1000..1019</code> lowers simulated #10 stall from 1.13% to 0.14% at 0.85&times;; (3) <strong>Eloquent's 50% loss / 400&nbsp;ms regime (A7):</strong> <code>b1</code> cuts stall to 27.5% vs. Eloquent 43.8%, TCP 53.9%, <code>dup</code> 58.9%; (4) <strong>Irregular LLM generation &amp; languages (D4&ndash;D6, H4):</strong> 0.00&ndash;0.45% network stall across reasoning pauses, tool calls, and speculative chunks; 61&ndash;68&nbsp;B/tok across English, Chinese, Python, and Urdu; 20&nbsp;ms packet aggregation halves wire bytes (63&rarr;32.7&nbsp;B/tok) at 0.02% stall; (5) <strong>Security (H5):</strong> HMAC + monotonic feedback sequence + clamping eliminates 9.81&times; spoofed-feedback amplification (1.00&times;, 100/100 rejected).</p>
+
+  <h2>6. Limitations &amp; Conclusion</h2>
+  <p>Three limitations remain: (1) in rare-loss (0.5&ndash;2%) huge-burst (8&ndash;16&nbsp;pkt) regimes (<code>C1</code>), cold-start reactivity leaves <code>b1</code> behind blind <code>dup</code>; (2) in unpaced raw high-RTT #10, always-on Eloquent still achieves lower stall (1.46% vs. 5.68%) at 4&times; the redundancy; (3) full wide-area wireless transport tests to a remote VPS through carrier NATs (e.g., via QUIC Datagrams [4]) remain future work beyond our campus <code>eduroam</code> Wi-Fi probe and Mahimahi LTE replays.</p>
+  <p><strong>Conclusion:</strong> Pairing strictly causal playout pacing with RTT-normalized, holes-first adaptive redundancy (<code>b1_tuned</code>) resolves the tension between TCP stalls and Eloquent bandwidth waste, strictly dominates static fixed-<em>k</em> redundancy on real Linux, halves wire cost vs. 2&times; duplication, stays friendly to competing TCP and latency-sensitive flows, and scales cleanly on commodity servers.</p>
+
+  <h2>References</h2>
+  <ol class="refs">
+    <li>Y. Li et al., &ldquo;Eloquent: Low-Latency LLM Token Streaming over Unreliable Networks,&rdquo; 2024.</li>
+    <li>J. Liu et al., &ldquo;Andes: Defining and Enhancing QoE in LLM-Based Text Streaming Services,&rdquo; arXiv:2404.16283, 2024.</li>
+    <li>J. Iyengar and M. Thomson, &ldquo;QUIC: A UDP-Based Multiplexed and Secure Transport,&rdquo; RFC&nbsp;9000, 2021.</li>
+    <li>T. Pauly et al., &ldquo;An Unreliable Datagram Extension to QUIC,&rdquo; RFC&nbsp;9221, 2022.</li>
+    <li>S. Floyd et al., &ldquo;TCP Friendly Rate Control (TFRC): Protocol Specification,&rdquo; RFC&nbsp;5348, 2008.</li>
+    <li>V. Paxson et al., &ldquo;Computing TCP's Retransmission Timer,&rdquo; RFC&nbsp;6298, 2011.</li>
+    <li>I. Rhee et al., &ldquo;CUBIC for Fast Long-Distance Networks,&rdquo; RFC&nbsp;8312, 2018.</li>
+  </ol>
+</div>
+</body>
+</html>

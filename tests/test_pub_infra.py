@@ -171,6 +171,33 @@ class TestPublicationInfra(unittest.TestCase):
         # Ensure TFRC rate cap actually lowers or adjusts effective rate under loss
         r_tfrc = S.run_udp_v2(tr, N.condition_by_id(7), seed=1002, mode="b1_tfrc", cfg=cfg, paced=True)
         self.assertEqual(r_tfrc.metrics()["delivered_fraction"], 1.0)
+        # Reorder-guarded and split-budget TFRC modes
+        for mode in ("b1_tuned_rg", "b1_tfrc_split"):
+            r = S.run_udp_v2(tr, c6, seed=1002, mode=mode, cfg=cfg, paced=True)
+            self.assertEqual(r.metrics()["delivered_fraction"], 1.0, mode)
+
+    def test_reorder_guard_prevents_false_loss_from_jitter(self):
+        from packet import FeedbackPacket, NO_ECHO
+        cfg = C.ControllerConfig(reorder_threshold=6)
+        est = C.NetworkEstimator(cfg)
+        # Seq 0..3 arrive, seq 4 is delayed, seq 5 arrives first, then seq 4 arrives before seq 10
+        est.on_feedback(0.10, FeedbackPacket(1, 0, 0, 4, 4, 0, NO_ECHO, 3, 0, 0b1111))
+        # Seq 5 arrives (bit 0=seq5, bit 1=seq4 MISSING, bits 2..5=seq3..0)
+        est.on_feedback(0.12, FeedbackPacket(1, 0, 0, 5, 6, 0, NO_ECHO, 5, 0, 0b111101))
+        # Seq 8 arrives AND seq 4 finally arrived (all bits 0..8 set)
+        est.on_feedback(0.15, FeedbackPacket(1, 0, 0, 9, 9, 0, NO_ECHO, 8, 0, 0b111111111))
+        # Seq 12 arrives (commits seq 0..6, all of which arrived!)
+        est.on_feedback(0.20, FeedbackPacket(1, 0, 0, 13, 13, 0, NO_ECHO, 12, 0, 0b1111111111111))
+        self.assertEqual(est.p_est, 0.0)
+        self.assertEqual(est._total_lost, 0)
+
+    def test_mann_whitney_u(self):
+        a = [0.0] * 30
+        b = [0.0] * 10 + [0.05 + 0.01 * i for i in range(20)]
+        res = ST.mann_whitney_u(a, b)
+        self.assertLess(res["p_value"], 0.001)
+        res_eq = ST.mann_whitney_u(a, a)
+        self.assertEqual(res_eq["p_value"], 1.0)
 
 
 if __name__ == "__main__":

@@ -86,6 +86,13 @@ class Sender:
 
         self.estimator = NetworkEstimator(self.cfg)
         self.bucket = TokenBucket(self.cfg.rate_limit_bps, self.cfg.bucket_burst_bytes)
+        self.proactive_bucket: Optional[TokenBucket] = (
+            TokenBucket(self.cfg.rate_limit_bps, self.cfg.bucket_burst_bytes)
+            if (self.cfg.use_tfrc and self.cfg.tfrc_proactive_only)
+            else None
+        )
+        self._first_token_t: Optional[float] = None
+        self._base_bytes_total: int = 0
 
         self.cum_ack: int = 0
         self.sacked: Set[int] = set()
@@ -115,7 +122,8 @@ class Sender:
     def _confirmed_holes(self, unacked_older: List[int]) -> List[int]:
         if self.highest_seen < 0:
             return []
-        return [j for j in unacked_older if j < self.highest_seen]
+        thresh = max(1, int(self.cfg.hole_reorder_thresh))
+        return [j for j in unacked_older if j <= self.highest_seen - thresh]
 
     def _packet_wire_size(self, send_ts_ms: int, idxs: List[int]) -> int:
         pkt = DataPacket(
@@ -171,10 +179,30 @@ class Sender:
         self, now: float, idxs: List[int], newest: int, confirmed_holes: Set[int], send_ts_ms: int
     ) -> List[int]:
         """Drop redundant tokens first if packet exceeds currently available bucket bytes."""
-        if not self.bucket.enabled or len(idxs) <= 1:
-            return idxs
-        avail = self.bucket.available_bytes(now)
         cur = list(idxs)
+        # Split-budget TFRC: cap ONLY proactive redundancy bytes via proactive_bucket
+        if self.proactive_bucket is not None and len(cur) > 1:
+            proactive = [i for i in cur if i != newest and i not in confirmed_holes]
+            base_tokens = [i for i in cur if i == newest or i in confirmed_holes]
+            base_sz = self._packet_wire_size(send_ts_ms, base_tokens)
+            avail_pro = (
+                self.proactive_bucket.available_bytes(now)
+                if self.proactive_bucket.enabled
+                else 0.0
+            )
+            for tok in proactive:
+                extra = self._packet_wire_size(send_ts_ms, cur) - base_sz
+                if extra <= avail_pro:
+                    break
+                cur.remove(tok)
+                self.stats["redundancy_dropped_by_bucket"] += 1
+            extra_final = max(0, self._packet_wire_size(send_ts_ms, cur) - base_sz)
+            if extra_final > 0 and self.proactive_bucket.enabled:
+                self.proactive_bucket.consume(now, extra_final)
+
+        if not self.bucket.enabled or len(cur) <= 1:
+            return cur
+        avail = self.bucket.available_bytes(now)
         # Drop order: proactive repeats (oldest first), then confirmed holes (newest first)
         proactive = [i for i in cur if i != newest and i not in confirmed_holes]
         holes = [i for i in reversed(cur) if i != newest and i in confirmed_holes]
@@ -189,6 +217,9 @@ class Sender:
     # ------------------------------------------------------------ events
     def on_token(self, now: float, idx: int, payload: bytes) -> List[Tuple[float, DataPacket, int]]:
         """Handle generation of a new token. Returns list of (send_time, DataPacket, wire_size)."""
+        if self._first_token_t is None:
+            self._first_token_t = now
+        self._base_bytes_total += UDP_IP_OVERHEAD + 16 + 3 + len(payload)
         self.payloads[idx] = payload
         self.newest = idx
         unacked_older = [i for i in self._unacked_upto(idx) if i != idx]
@@ -248,10 +279,10 @@ class Sender:
         if progress:
             self.backoff = 1
         if self.cfg.use_tfrc:
-            self._update_tfrc_rate()
+            self._update_tfrc_rate(now)
         self._update_rto_deadline(now)
 
-    def _update_tfrc_rate(self) -> None:
+    def _update_tfrc_rate(self, now: float = 0.0) -> None:
         """RFC 5348 TCP-Friendly Rate Control (TFRC) equation-based byte-rate limit."""
         rtt = self.estimator.srtt_s if (self.estimator.srtt_s and self.estimator.srtt_s > 0.001) else 0.05
         p = max(1e-4, min(0.5, float(self.estimator.p_est)))
@@ -263,8 +294,20 @@ class Sender:
         )
         x_bps = (8.0 * pkt_sz / denom) if denom > 1e-9 else 1e6
         hi_cap = float(self.cfg.rate_limit_bps) if (self.cfg.rate_limit_bps and self.cfg.rate_limit_bps > 0) else 500_000.0
-        lo_floor = float(self.cfg.tfrc_min_bps)
-        self.bucket.rate_bps = max(lo_floor, min(hi_cap, x_bps))
+        if self.proactive_bucket is not None:
+            # Split-budget TFRC: reserve base token stream rate, cap ONLY proactive copies
+            elapsed = (now - self._first_token_t) if (self._first_token_t is not None and now > self._first_token_t + 0.05) else 0.0
+            base_bps = (8.0 * self._base_bytes_total / elapsed) if elapsed > 0 else 36_000.0
+            base_bps = max(12_000.0, min(60_000.0, base_bps))
+            pro_bps = max(0.0, min(hi_cap, x_bps - base_bps))
+            if pro_bps > 100.0:
+                self.proactive_bucket.rate_bps = pro_bps
+            else:
+                self.proactive_bucket.rate_bps = None
+                self.proactive_bucket._tokens = 0.0
+        else:
+            lo_floor = float(self.cfg.tfrc_min_bps)
+            self.bucket.rate_bps = max(lo_floor, min(hi_cap, x_bps))
 
     def on_timeout(self, now: float) -> List[Tuple[float, DataPacket, int]]:
         """Handle RTO expiration (tail-loss recovery)."""

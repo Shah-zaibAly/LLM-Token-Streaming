@@ -40,9 +40,10 @@ def main() -> int:
     g5_rows = _load(PUB_DIR / "g5_latency_impact_linux.csv")
     h1_rows = _load(PUB_DIR / "h1_server_scalability_linux.csv")
     h3_rows = _load(PUB_DIR / "h3_encryption_overhead_linux.csv")
-    g2_rows = _load(PUB_DIR / "g2_tfrc_fairness_linux.csv")
+    g2_rows = _load(PUB_DIR / "g2_tfrc_fairness_linux.csv") + _load(PUB_DIR / "g2_tfrc_split_verify_linux.csv")
     b2_raw = _load(PUB_DIR / "b2_ablation_linux_runs.csv")
     c5_rows = _load(PUB_DIR / "c5_mahimahi_linux_summary.csv")
+    rg_rows = _load(PUB_DIR / "c6_reorder_guard_verify_summary.csv")
     b9_rows = _load(ROOT / "results_sim" / "b9_bandit_vs_rules.csv")
 
     merged = {}
@@ -466,7 +467,7 @@ def main() -> int:
         for bw in ("0.5", "1"):
             for cc in ("cubic", "bbr"):
                 sm = g2_solo.get((bw, cc), 1.0)
-                for up in ("b1_tfrc", "b1_tuned", "eloquent"):
+                for up in ("b1_tfrc_split", "b1_tfrc", "b1_tuned", "eloquent"):
                     for ns in (10, 20):
                         m = [x for x in g2_rows if x["bw_mbps"] == bw and x["tcp_cc"] == cc and x["udp_proto"] == up and int(x["n_streams"]) == ns]
                         if not m:
@@ -548,6 +549,32 @@ def main() -> int:
                     f"{float(r['stall_mean_pct']):.2f} [{float(r['stall_ci_lo_pct']):.2f}, {float(r['stall_ci_hi_pct']):.2f}] & "
                     f"{float(r['red_mean']):.2f}$\\times$ & {float(r['wire_bpt_mean']):.1f} \\\\"
                 )
+        lines += ["\\bottomrule", "\\end{tabular}", "\\end{table}", ""]
+
+    # Reorder guard verification (C6 + #7/#10)
+    if rg_rows:
+        lines += [
+            "\\begin{table}[t]",
+            "\\centering",
+            "\\small",
+            "\\caption{Real-Linux verification of RFC~6675-style reorder guard (\\texttt{b1\\_tuned\\_rg}) and split-budget TFRC (\\texttt{b1\\_tfrc\\_split}) under 20--50\\,ms zero-loss jitter and bursty loss (\\#7/\\#10, paced, $n=15$).}",
+            "\\label{tab:linux-rg}",
+            "\\begin{tabular}{llccc}",
+            "\\toprule",
+            "Scenario & Protocol & Stall \\% [95\\% CI] & Redund. & Wire (B/tok) \\\\",
+            "\\midrule",
+        ]
+        last_s = None
+        for r in rg_rows:
+            sc = r["scenario"]
+            if last_s is not None and sc != last_s:
+                lines.append("\\midrule")
+            last_s = sc
+            lines.append(
+                f"\\texttt{{{sc.replace('_', '\\_')}}} & \\texttt{{{r['protocol'].replace('_', '\\_')}}} & "
+                f"{float(r['stall_mean_pct']):.2f} [{float(r['stall_ci_lo_pct']):.2f}, {float(r['stall_ci_hi_pct']):.2f}] & "
+                f"{float(r['redundancy']):.2f}$\\times$ & {float(r['wire_bytes_per_token']):.1f} \\\\"
+            )
         lines += ["\\bottomrule", "\\end{tabular}", "\\end{table}", ""]
 
     # B9 Contextual bandit vs rule-based controller

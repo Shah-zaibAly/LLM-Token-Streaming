@@ -476,7 +476,10 @@ def _append_rows_fsync(csv_path: Path, rows: List[Dict[str, Any]]) -> None:
 
 
 def _is_buffer_aware(proto: str) -> bool:
-    return proto in ("full", "b1", "b1_tuned", "b1_tfrc", "b1_no_burst", "b1_no_buf", "b1_no_holes", "b1_no_bucket")
+    return proto in (
+        "full", "b1", "b1_tuned", "b1_tuned_rg", "b1_tfrc", "b1_tfrc_split",
+        "b1_no_burst", "b1_no_buf", "b1_no_holes", "b1_no_bucket",
+    )
 
 
 def _run_stage_a4(workers: int, trials: int, cfg_path: Path) -> None:

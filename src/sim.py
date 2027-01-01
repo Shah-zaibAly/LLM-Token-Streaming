@@ -771,7 +771,9 @@ V2_MODES = {
     "full",
     "b1",
     "b1_tuned",
+    "b1_tuned_rg",
     "b1_tfrc",
+    "b1_tfrc_split",
     "b1_no_burst",
     "b1_no_buf",
     "b1_no_holes",
@@ -799,9 +801,21 @@ def _make_v2_controller_and_pacing(mode: str, cfg: ControllerConfig, paced_overr
     elif mode in ("b1", "b1_tuned"):
         paced_eff = True if paced_override is None else bool(paced_override)
         ctrl, default_paced = RevisedAdaptiveController(cfg, buffer_aware=paced_eff), paced_eff
+    elif mode == "b1_tuned_rg":
+        paced_eff = True if paced_override is None else bool(paced_override)
+        cfg.reorder_threshold = max(6, int(cfg.reorder_threshold))
+        cfg.hole_reorder_thresh = max(4, int(cfg.hole_reorder_thresh))
+        ctrl, default_paced = RevisedAdaptiveController(cfg, buffer_aware=paced_eff), paced_eff
     elif mode == "b1_tfrc":
         paced_eff = True if paced_override is None else bool(paced_override)
         cfg.use_tfrc = True
+        ctrl, default_paced = RevisedAdaptiveController(cfg, buffer_aware=paced_eff), paced_eff
+    elif mode == "b1_tfrc_split":
+        paced_eff = True if paced_override is None else bool(paced_override)
+        cfg.use_tfrc = True
+        cfg.tfrc_proactive_only = True
+        cfg.reorder_threshold = max(6, int(cfg.reorder_threshold))
+        cfg.hole_reorder_thresh = max(4, int(cfg.hole_reorder_thresh))
         ctrl, default_paced = RevisedAdaptiveController(cfg, buffer_aware=paced_eff), paced_eff
     elif mode == "b1_no_burst":
         paced_eff = True if paced_override is None else bool(paced_override)

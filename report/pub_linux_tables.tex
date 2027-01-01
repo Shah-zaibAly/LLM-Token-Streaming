@@ -497,6 +497,8 @@ Cipher & +B/pkt & Wire (B/tok) & Enc / Dec ($\mu$s) & +TTFT (ms) \\
 \toprule
 Link / CC & Streams & TCP (Mbps) & \% Solo & UDP (Mbps) & Stall \% \\
 \midrule
+0.5\,M / CUBIC & 10$\times$ \texttt{b1\_tfrc\_split} & 0.416 & 90.6\% & 0.118 & 24.70\% \\
+0.5\,M / CUBIC & 20$\times$ \texttt{b1\_tfrc\_split} & 0.347 & 75.5\% & 0.251 & 18.27\% \\
 0.5\,M / CUBIC & 10$\times$ \texttt{b1\_tfrc} & 0.208 & 45.4\% & 0.256 & 7.41\% \\
 0.5\,M / CUBIC & 20$\times$ \texttt{b1\_tfrc} & 0.097 & 21.0\% & 0.503 & 23.49\% \\
 0.5\,M / CUBIC & 10$\times$ \texttt{b1\_tuned} & 0.174 & 37.9\% & 0.304 & 0.51\% \\
@@ -504,6 +506,8 @@ Link / CC & Streams & TCP (Mbps) & \% Solo & UDP (Mbps) & Stall \% \\
 0.5\,M / CUBIC & 10$\times$ \texttt{eloquent} & 0.131 & 28.6\% & 0.654 & 0.07\% \\
 0.5\,M / CUBIC & 20$\times$ \texttt{eloquent} & 0.085 & 18.4\% & 1.120 & 3.93\% \\
 \midrule
+0.5\,M / BBR & 10$\times$ \texttt{b1\_tfrc\_split} & 0.415 & 91.8\% & 0.112 & 25.60\% \\
+0.5\,M / BBR & 20$\times$ \texttt{b1\_tfrc\_split} & 0.378 & 83.5\% & 0.224 & 29.85\% \\
 0.5\,M / BBR & 10$\times$ \texttt{b1\_tfrc} & 0.278 & 61.4\% & 0.216 & 22.59\% \\
 0.5\,M / BBR & 20$\times$ \texttt{b1\_tfrc} & 0.171 & 37.8\% & 0.445 & 31.51\% \\
 0.5\,M / BBR & 10$\times$ \texttt{b1\_tuned} & 0.208 & 46.1\% & 0.306 & 1.40\% \\
@@ -511,6 +515,8 @@ Link / CC & Streams & TCP (Mbps) & \% Solo & UDP (Mbps) & Stall \% \\
 0.5\,M / BBR & 10$\times$ \texttt{eloquent} & 0.136 & 30.0\% & 0.562 & 0.18\% \\
 0.5\,M / BBR & 20$\times$ \texttt{eloquent} & 0.151 & 33.5\% & 0.758 & 9.79\% \\
 \midrule
+1\,M / CUBIC & 10$\times$ \texttt{b1\_tfrc\_split} & 0.868 & 91.7\% & 0.162 & 11.40\% \\
+1\,M / CUBIC & 20$\times$ \texttt{b1\_tfrc\_split} & 0.801 & 84.6\% & 0.288 & 12.83\% \\
 1\,M / CUBIC & 10$\times$ \texttt{b1\_tfrc} & 0.627 & 66.3\% & 0.284 & 0.43\% \\
 1\,M / CUBIC & 20$\times$ \texttt{b1\_tfrc} & 0.383 & 40.5\% & 0.606 & 2.95\% \\
 1\,M / CUBIC & 10$\times$ \texttt{b1\_tuned} & 0.628 & 66.3\% & 0.292 & 0.00\% \\
@@ -518,6 +524,8 @@ Link / CC & Streams & TCP (Mbps) & \% Solo & UDP (Mbps) & Stall \% \\
 1\,M / CUBIC & 10$\times$ \texttt{eloquent} & 0.415 & 43.8\% & 0.586 & 0.00\% \\
 1\,M / CUBIC & 20$\times$ \texttt{eloquent} & 0.276 & 29.2\% & 1.191 & 0.01\% \\
 \midrule
+1\,M / BBR & 10$\times$ \texttt{b1\_tfrc\_split} & 0.868 & 92.5\% & 0.160 & 13.69\% \\
+1\,M / BBR & 20$\times$ \texttt{b1\_tfrc\_split} & 0.801 & 85.4\% & 0.288 & 16.37\% \\
 1\,M / BBR & 10$\times$ \texttt{b1\_tfrc} & 0.662 & 70.6\% & 0.281 & 8.47\% \\
 1\,M / BBR & 20$\times$ \texttt{b1\_tfrc} & 0.383 & 40.9\% & 0.588 & 4.78\% \\
 1\,M / BBR & 10$\times$ \texttt{b1\_tuned} & 0.690 & 73.6\% & 0.302 & 0.23\% \\
@@ -583,6 +591,34 @@ Verizon LTE & \texttt{dup} & 0.00 [0.00, 0.00] & 1.22$\times$ & 114.8 \\
 Verizon LTE & \texttt{eloquent} & 0.00 [0.00, 0.00] & 3.51$\times$ & 80.3 \\
 Verizon LTE & \texttt{b1\_tuned} & 0.00 [0.00, 0.00] & 0.09$\times$ & 54.3 \\
 Verizon LTE & \texttt{b1\_tfrc} & 0.00 [0.00, 0.00] & 0.08$\times$ & 53.3 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering
+\small
+\caption{Real-Linux verification of RFC~6675-style reorder guard (\texttt{b1\_tuned\_rg}) and split-budget TFRC (\texttt{b1\_tfrc\_split}) under 20--50\,ms zero-loss jitter and bursty loss (\#7/\#10, paced, $n=15$).}
+\label{tab:linux-rg}
+\begin{tabular}{llccc}
+\toprule
+Scenario & Protocol & Stall \% [95\% CI] & Redund. & Wire (B/tok) \\
+\midrule
+\texttt{cond10\_rtt200} & \texttt{b1\_tfrc\_split} & 0.10 [0.00, 0.31] & 0.22$\times$ & 55.6 \\
+\texttt{cond10\_rtt200} & \texttt{b1\_tuned} & 0.02 [0.00, 0.07] & 1.28$\times$ & 63.0 \\
+\texttt{cond10\_rtt200} & \texttt{b1\_tuned\_rg} & 0.00 [0.00, 0.00] & 1.21$\times$ & 62.5 \\
+\midrule
+\texttt{cond7\_burst8} & \texttt{b1\_tfrc\_split} & 0.00 [0.00, 0.00] & 0.17$\times$ & 57.7 \\
+\texttt{cond7\_burst8} & \texttt{b1\_tuned} & 0.00 [0.00, 0.00] & 0.49$\times$ & 62.2 \\
+\texttt{cond7\_burst8} & \texttt{b1\_tuned\_rg} & 0.00 [0.00, 0.00] & 0.29$\times$ & 58.7 \\
+\midrule
+\texttt{jitter\_20ms} & \texttt{b1\_tfrc\_split} & 0.00 [0.00, 0.00] & 0.11$\times$ & 53.1 \\
+\texttt{jitter\_20ms} & \texttt{b1\_tuned} & 0.00 [0.00, 0.00] & 0.43$\times$ & 55.6 \\
+\texttt{jitter\_20ms} & \texttt{b1\_tuned\_rg} & 0.00 [0.00, 0.00] & 0.29$\times$ & 54.5 \\
+\midrule
+\texttt{jitter\_50ms} & \texttt{b1\_tfrc\_split} & 0.00 [0.00, 0.00] & 0.39$\times$ & 55.5 \\
+\texttt{jitter\_50ms} & \texttt{b1\_tuned} & 0.00 [0.00, 0.00] & 0.83$\times$ & 59.0 \\
+\texttt{jitter\_50ms} & \texttt{b1\_tuned\_rg} & 0.00 [0.00, 0.00] & 0.52$\times$ & 56.5 \\
 \bottomrule
 \end{tabular}
 \end{table}
