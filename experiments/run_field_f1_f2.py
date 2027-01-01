@@ -405,8 +405,11 @@ def _run_client_one_socket(
                 cp.wait(timeout=timeout_s + 15.0)
             except subprocess.TimeoutExpired:
                 cp.kill()
-            _send_json_line(conn, {"cmd": "client_done"})
-            fin = _recv_json_line(conn, timeout_s=20.0) or {}
+            try:
+                _send_json_line(conn, {"cmd": "client_done"})
+                fin = _recv_json_line(conn, timeout_s=20.0) or {}
+            except OSError:
+                fin = {}
             sstats = fin.get("server_stats") or {}
             cdata = json.loads(cli_out.read_text(encoding="utf-8")) if cli_out.exists() else {}
             disp = [float("inf") if x is None else float(x) for x in cdata.get("display_t", [None] * n)]
@@ -503,10 +506,20 @@ def run_client(args: argparse.Namespace) -> int:
             for mlist in modes_to_run:
                 run_paced = (mlist == ["paced"]) and (pr in BUFFER_AWARE_PROTOS)
                 sid = (tr_i * 97 + hash(pr) + (1 if run_paced else 0)) & 0xFFFF
-                log, sstats, wall = _run_client_one_socket(
-                    args.server_ip, args.ctrl_port, pr, run_paced,
-                    tpath, tr, cfg, cfg_path, args.speed, args.timeout_s, sid,
-                )
+                log = sstats = wall = None
+                for attempt in range(1, 5):
+                    try:
+                        log, sstats, wall = _run_client_one_socket(
+                            args.server_ip, args.ctrl_port, pr, run_paced,
+                            tpath, tr, cfg, cfg_path, args.speed, args.timeout_s, sid,
+                        )
+                        break
+                    except (OSError, RuntimeError) as exc:
+                        print(f"  [F1/F2 t={tr_i:2d}] {pr} attempt {attempt}/4 error: {exc}; retrying in 2s...", flush=True)
+                        time.sleep(2.0)
+                if log is None:
+                    print(f"  [F1/F2 t={tr_i:2d}] {pr} skipped after 4 failed control-channel attempts", flush=True)
+                    continue
                 tok_entries = int(sstats.get("token_entries", n))
                 red = tok_entries / max(1, n) - 1.0
                 wbpt = log.bytes_sent / max(1, n)
