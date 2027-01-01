@@ -652,6 +652,29 @@ Cond & Protocol & Stall \% [95\% CI] & Redund. & Wire (B/tok) \\
 \begin{table}[t]
 \centering
 \small
+\caption{Experiments F1 \& F2: Real-world WAN wireless field evaluation (paced mode, randomized interleaved trials).}
+\label{tab:field-f1-f2}
+\begin{tabular}{llccc}
+\toprule
+Network & Protocol & Stall \% [95\% CI] & Redund. & Wire (B/tok) \\
+\midrule
+\texttt{eduroam\_strong} & \texttt{b1\_tfrc\_split} & 0.00 [0.00, 0.00] & 0.01$\times$ & 52.2 \\
+\texttt{eduroam\_strong} & \texttt{b1\_tuned} & 0.00 [0.00, 0.00] & 0.01$\times$ & 52.3 \\
+\texttt{eduroam\_strong} & \texttt{b1\_tuned\_rg} & 0.00 [0.00, 0.00] & 0.00$\times$ & 52.2 \\
+\texttt{eduroam\_strong} & \texttt{dup} & 0.00 [0.00, 0.00] & 1.00$\times$ & 104.2 \\
+\texttt{eduroam\_strong} & \texttt{eloquent} & 0.00 [0.00, 0.00] & 4.81$\times$ & 90.8 \\
+\texttt{eduroam\_strong} & \texttt{quic\_bbr} & 0.00 [0.00, 0.00] & 0.00$\times$ & 110.0 \\
+\texttt{eduroam\_strong} & \texttt{quic\_cubic} & 0.56 [0.00, 1.69] & 0.00$\times$ & 110.0 \\
+\texttt{eduroam\_strong} & \texttt{retx\_only} & 0.00 [0.00, 0.00] & 0.01$\times$ & 52.4 \\
+\texttt{eduroam\_strong} & \texttt{tcp\_bbr} & 0.00 [0.00, 0.00] & 0.00$\times$ & 84.0 \\
+\texttt{eduroam\_strong} & \texttt{tcp\_cubic} & 0.00 [0.00, 0.00] & 0.00$\times$ & 84.0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering
+\small
 \caption{Experiment B9: Contextual bandit (\texttt{b9\_bandit}, trained on disjoint seeds 1000--1019) vs.\ rule-based \texttt{b1\_tuned} and \texttt{dup} (held-out seeds 0--29, paced).}
 \label{tab:sim-b9}
 \begin{tabular}{llccc}

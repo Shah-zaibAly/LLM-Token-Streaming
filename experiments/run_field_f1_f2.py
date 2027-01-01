@@ -388,6 +388,7 @@ def _run_client_one_socket(
                 sys.executable, str(ENDPOINT_CLI),
                 "--role", "udp-client", "--trace", str(trace_path), "--mode", proto,
                 "--config", str(cfg_path), "--bind", "0.0.0.0", "--port", str(local_port),
+                "--peer-host", server_ip, "--peer-port", str(data_port),
                 "--speed", f"{speed:.4f}", "--timeout-s", f"{timeout_s:.1f}",
                 "--session-id", str(sid), "--start-mono", f"{start_mono:.6f}",
                 "--ready-file", str(ready), "--out", str(cli_out),

@@ -73,6 +73,14 @@ def _run_udp_client(args: argparse.Namespace) -> int:
     rx_sock.setblocking(False)
     bound_port = rx_sock.getsockname()[1]
 
+    # When running behind Windows Defender Firewall or a stateful NAT (e.g., F1/F2 WAN),
+    # send a small outbound UDP punch packet from this exact socket so return DATA is permitted.
+    if args.peer_host and args.peer_host not in ("127.0.0.1", "localhost") and args.peer_port > 0:
+        try:
+            rx_sock.sendto(b"PUNC", (args.peer_host, args.peer_port))
+        except OSError:
+            pass
+
     t0 = float(args.start_mono) if args.start_mono is not None else time.perf_counter()
     _touch(args.ready_file, f"{bound_port}\n")
 
